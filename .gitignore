@@ -1,0 +1,4 @@
+assets/raw/
+assets/**/_preview.png
+__pycache__/
+.DS_Store

@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>MM Cafe Dash</title>
+  <meta name="description" content="MM Cafe Dash — Fast-paced arcade cafe serving game starring Hanna, Iris, and Wai." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23e63950'/%3E%3Ccircle cx='32' cy='34' r='18' fill='%23ffffff'/%3E%3Cpath d='M20 34h24c0 7-5 12-12 12s-12-5-12-12z' fill='%23ffc837'/%3E%3Cpath d='M24 31c3-4 6 4 8 0s5 4 8-1' fill='none' stroke='%23e63950' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="viewport" class="viewport">
+    <!-- Subtle non-blocking hint on narrow portrait phones -->
+    <div id="rotate-pill" class="rotate-pill hidden">↻ Rotate phone for full screen</div>
+
+    <!-- Fixed 16:9 (1280x720) Arcade Stage scaled cleanly to any screen -->
+    <div id="stage-root" class="stage-root">
+      <!-- =============================================================== -->
+      <!-- SCREEN 1: FIGHTER-SELECT CHARACTER ROSTER                       -->
+      <!-- =============================================================== -->
+      <section id="screen-select" class="screen screen-select" aria-label="Choose Staff">
+        <div id="hero-bg-slash" class="hero-bg-slash"></div>
+        <div class="hero-speedlines"></div>
+
+        <!-- Top Bar -->
+        <header class="select-topbar">
+          <div class="brand-emblem" aria-label="MM Cafe Dash">
+            <svg viewBox="0 0 340 72" width="320" height="68" class="logo-svg" role="img" aria-label="MM Cafe Dash">
+              <defs>
+                <linearGradient id="logoGold" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#ffe57f"/>
+                  <stop offset="100%" stop-color="#f59e0b"/>
+                </linearGradient>
+                <linearGradient id="logoRed" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#ff4d6d"/>
+                  <stop offset="100%" stop-color="#c9183a"/>
+                </linearGradient>
+              </defs>
+              <!-- Speed wing badge -->
+              <path d="M12 22 L48 10 L42 24 L56 20 L40 42 L18 46 Z" fill="url(#logoGold)" stroke="#1e1b24" stroke-width="4" stroke-linejoin="round"/>
+              <path d="M26 25 C22 19 14 23 19 30 L26 37 L33 30 C38 23 30 19 26 25 Z" fill="#e63950" stroke="#1e1b24" stroke-width="2.5"/>
+              <!-- MM CAFE -->
+              <text x="64" y="34" font-family="system-ui, -apple-system, 'Arial Black', Impact, sans-serif" font-weight="900" font-style="italic" font-size="30" letter-spacing="1.5" fill="#ffffff" stroke="#1e1b24" stroke-width="7" paint-order="stroke">MM CAFE</text>
+              <!-- DASH ribbon -->
+              <polygon points="62,40 226,40 216,66 52,66" fill="url(#logoRed)" stroke="#1e1b24" stroke-width="4" stroke-linejoin="round"/>
+              <text x="139" y="61" text-anchor="middle" font-family="system-ui, -apple-system, 'Arial Black', Impact, sans-serif" font-weight="900" font-style="italic" font-size="24" letter-spacing="5" fill="#ffe57f" stroke="#1e1b24" stroke-width="4.5" paint-order="stroke">DASH!</text>
+            </svg>
+          </div>
+
+          <div class="topbar-icons">
+            <button id="btn-sel-lb" type="button" class="arcade-circle-btn" title="Top 10" aria-label="Top 10 Leaderboard">🏆</button>
+            <button id="btn-sel-bgm" type="button" class="arcade-circle-btn" title="Music" aria-label="Toggle Music">♪</button>
+            <button id="btn-sel-sfx" type="button" class="arcade-circle-btn" title="Sound" aria-label="Toggle Sound">🔊</button>
+          </div>
+        </header>
+
+        <!-- Fighter Select Split Layout -->
+        <div class="select-body">
+          <!-- Left: Hero Spotlight -->
+          <div class="hero-stage">
+            <div id="hero-watermark" class="hero-watermark">HANNA</div>
+            <img id="hero-art-img" src="assets/keyart/hanna_hero.webp" alt="Selected staff" class="hero-art-img" />
+            <div id="hero-quote" class="hero-quote hidden">Let's go!</div>
+
+            <!-- In-game chibi mini turntable -->
+            <div class="chibi-pedestal" title="In-game sprite">
+              <canvas id="select-chibi-canvas" width="110" height="120"></canvas>
+            </div>
+
+            <!-- Hero Nameplate & Visual Stat Pips -->
+            <div class="hero-info-dock">
+              <div class="hero-title-row">
+                <span id="hero-role-tag" class="hero-role-tag">ASSISTANT</span>
+                <h1 id="hero-name" class="hero-name">HANNA</h1>
+              </div>
+
+              <div id="hero-stat-bars" class="hero-stat-bars"></div>
+
+              <div class="hero-super-tag">
+                <span id="hero-super-icon" class="super-icon-badge">⚡</span>
+                <span class="super-prefix">SUPER</span>
+                <strong id="hero-super-name">RUSH HOUR</strong>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Slanted Fighter Roster + PLAY -->
+          <aside class="roster-column">
+            <div class="roster-heading">SELECT STAFF</div>
+            <div id="roster-list" class="roster-list" role="radiogroup" aria-label="Choose staff"></div>
+            <button id="btn-to-stages" type="button" class="arcade-cta-btn">
+              <span>PLAY</span>
+              <span class="cta-arrow">▶</span>
+            </button>
+          </aside>
+        </div>
+      </section>
+
+      <!-- =============================================================== -->
+      <!-- SCREEN 2: 5-STAGE CAMPAIGN MAP                                  -->
+      <!-- =============================================================== -->
+      <section id="screen-stages" class="screen screen-stages hidden" aria-label="Select Stage">
+        <header class="stages-topbar">
+          <button id="btn-back-staff" type="button" class="arcade-pill-btn">◀ STAFF</button>
+          <div class="stages-title-wrap">
+            <img id="stages-bust" src="assets/keyart/hanna_bust.webp" alt="" class="mini-bust" />
+            <h2 class="stages-title">SELECT STAGE</h2>
+          </div>
+          <div class="stages-right-group">
+            <div class="total-stars-pill">★ <span id="total-stars-count">0</span> / 15</div>
+            <button id="btn-stages-lb" type="button" class="arcade-circle-btn" title="Top 10" aria-label="Top 10">🏆</button>
+          </div>
+        </header>
+
+        <div class="stage-map-arena">
+          <svg class="stage-path-svg" viewBox="0 0 1200 380" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M 120 220 C 260 110, 360 110, 480 205 C 600 300, 720 110, 840 190 C 960 270, 1020 150, 1090 165"
+              fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="14" stroke-linecap="round" />
+            <path d="M 120 220 C 260 110, 360 110, 480 205 C 600 300, 720 110, 840 190 C 960 270, 1020 150, 1090 165"
+              fill="none" stroke="#ffc837" stroke-width="5" stroke-dasharray="12 12" stroke-linecap="round" />
+          </svg>
+          <div id="stage-cards-row" class="stage-cards-row"></div>
+        </div>
+
+        <footer class="stages-footer">
+          <div class="stage-preview-info">
+            <span id="stage-sel-code" class="stage-code-pill">STAGE 1</span>
+            <strong id="stage-sel-title" class="stage-sel-title">FIRST SHIFT</strong>
+            <span id="stage-sel-targets" class="stage-targets">★ 550 · ★★ 1,050 · ★★★ 1,550</span>
+          </div>
+          <button id="btn-launch-stage" type="button" class="arcade-cta-btn arcade-cta-go">
+            <span>START</span>
+            <span class="cta-arrow">▶</span>
+          </button>
+        </footer>
+      </section>
+
+      <!-- =============================================================== -->
+      <!-- SCREEN 3: FULL 16:9 IN-GAME ARCADE STAGE                        -->
+      <!-- =============================================================== -->
+      <section id="screen-play" class="screen screen-play hidden" aria-label="Game Stage">
+        <canvas id="game-canvas" width="1280" height="720"></canvas>
+
+        <!-- Floating Top Arcade HUD -->
+        <div id="hud-overlay" class="hud-overlay">
+          <div class="hud-left">
+            <div class="hud-bust-ring">
+              <img id="hud-bust" src="assets/keyart/hanna_bust.webp" alt="" class="hud-bust-img" />
+            </div>
+            <div class="hud-score-block">
+              <div class="hud-score-line">
+                <span class="hud-coin-ic">🪙</span>
+                <span id="hud-score" class="hud-score-val tabular">0</span>
+              </div>
+              <div class="hud-star-bar">
+                <div id="hud-star-fill" class="hud-star-fill"></div>
+                <span id="hud-pin-1" class="star-pin" style="left:35%">★</span>
+                <span id="hud-pin-2" class="star-pin" style="left:68%">★</span>
+                <span id="hud-pin-3" class="star-pin" style="left:98%">★</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="hud-center">
+            <span id="hud-stage-pill" class="hud-stage-pill">STAGE 1</span>
+            <div id="hud-timer-pill" class="hud-timer-pill">
+              <span class="timer-ic">⏱</span>
+              <span id="hud-timer" class="hud-timer-val tabular">01:15</span>
+            </div>
+            <div id="hud-combo-pop" class="hud-combo-pop hidden">×2</div>
+          </div>
+
+          <div class="hud-right">
+            <div id="hud-hearts" class="hud-hearts" aria-label="Lives"></div>
+            <button id="btn-hud-bgm" type="button" class="hud-mini-btn" title="Music">♪</button>
+            <button id="btn-hud-sfx" type="button" class="hud-mini-btn" title="Sound">🔊</button>
+            <button id="btn-hud-pause" type="button" class="hud-mini-btn" title="Pause">❚❚</button>
+          </div>
+        </div>
+
+        <!-- Bottom-Right Mobile-Thumb Control Deck -->
+        <div id="thumb-deck" class="thumb-deck">
+          <div class="hud-tray-pill" aria-label="Tray">
+            <div id="tray-slot-0" class="tray-orb"><span class="tray-empty-dot"></span></div>
+            <div id="tray-slot-1" class="tray-orb"><span class="tray-empty-dot"></span></div>
+          </div>
+
+          <button id="btn-super" type="button" class="super-orb-btn" disabled aria-label="Super">
+            <svg class="super-ring-svg" viewBox="0 0 100 100" aria-hidden="true">
+              <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="8"/>
+              <circle id="super-ring-arc" cx="50" cy="50" r="44" fill="none" stroke="#ffc837" stroke-width="8" stroke-linecap="round" stroke-dasharray="276.46" stroke-dashoffset="276.46" transform="rotate(-90 50 50)"/>
+            </svg>
+            <span id="super-orb-icon" class="super-orb-icon">⚡</span>
+            <span id="super-orb-pct" class="super-orb-pct tabular">0%</span>
+          </button>
+        </div>
+
+        <!-- Kinetic Countdown / Last Orders Banner -->
+        <div id="banner-layer" class="banner-layer hidden" aria-live="polite">
+          <div id="banner-text" class="banner-text">3</div>
+        </div>
+
+        <!-- Street Fighter / Persona SUPER Cut-In -->
+        <div id="super-cutin" class="super-cutin hidden" aria-hidden="true">
+          <div id="cutin-band" class="cutin-band">
+            <img id="cutin-hero" src="assets/keyart/hanna_hero.webp" alt="" class="cutin-hero" />
+            <div class="cutin-text-wrap">
+              <span id="cutin-char" class="cutin-char">HANNA</span>
+              <span id="cutin-move" class="cutin-move">RUSH HOUR!</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =============================================================== -->
+      <!-- OVERLAY: PAUSE                                                  -->
+      <!-- =============================================================== -->
+      <div id="overlay-pause" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Paused">
+        <div class="arcade-modal modal-pause">
+          <h2 class="arcade-modal-title">PAUSED</h2>
+          <div class="pause-btn-col">
+            <button id="btn-resume" type="button" class="arcade-cta-btn">RESUME ▶</button>
+            <button id="btn-pause-retry" type="button" class="arcade-sec-btn">↻ RETRY</button>
+            <button id="btn-pause-stages" type="button" class="arcade-sec-btn">STAGES</button>
+            <button id="btn-pause-staff" type="button" class="arcade-sec-btn">STAFF</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- =============================================================== -->
+      <!-- OVERLAY: STAGE CLEAR / TRY AGAIN CELEBRATION                    -->
+      <!-- =============================================================== -->
+      <div id="overlay-results" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Stage Results">
+        <div class="results-card">
+          <div id="results-ribbon" class="results-ribbon">STAGE CLEAR!</div>
+
+          <div class="results-split">
+            <div class="results-hero-col">
+              <div class="sunburst-bg"></div>
+              <img id="results-hero-img" src="assets/keyart/hanna_hero.webp" alt="" class="results-hero-img" />
+            </div>
+
+            <div class="results-main-col">
+              <div id="results-stars-row" class="results-stars-row">
+                <span class="big-star" id="res-star-1">★</span>
+                <span class="big-star" id="res-star-2">★</span>
+                <span class="big-star" id="res-star-3">★</span>
+              </div>
+
+              <div class="results-score-box">
+                <span id="new-best-pill" class="new-best-pill hidden">NEW BEST!</span>
+                <div class="results-score-num tabular" id="res-score-num">0</div>
+              </div>
+
+              <div class="results-mini-stats">
+                <div class="mini-stat-chip"><span>👤</span><strong id="res-served">0</strong></div>
+                <div class="mini-stat-chip"><span>🪙</span><strong id="res-tips">+0</strong></div>
+                <div class="mini-stat-chip"><span>🔥</span><strong id="res-chain">×1</strong></div>
+              </div>
+
+              <form id="score-submit-form" class="arcade-save-row">
+                <input id="player-name-input" type="text" maxlength="12" placeholder="YOUR NAME" autocomplete="nickname" class="arcade-name-input" />
+                <button id="btn-submit-score" type="submit" class="arcade-save-btn">🏆 SAVE</button>
+              </form>
+              <div id="submit-feedback" class="submit-feedback" aria-live="polite"></div>
+
+              <div class="results-actions">
+                <button id="btn-next-stage" type="button" class="arcade-cta-btn arcade-cta-next">NEXT STAGE ▶</button>
+                <button id="btn-res-retry" type="button" class="arcade-sec-btn">↻ RETRY</button>
+                <button id="btn-res-stages" type="button" class="arcade-sec-btn">STAGES</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- =============================================================== -->
+      <!-- OVERLAY: TOP 10 ARCADE LEADERBOARD                              -->
+      <!-- =============================================================== -->
+      <div id="overlay-leaderboard" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Top 10 Leaderboard">
+        <div class="arcade-modal modal-lb">
+          <div class="lb-top-row">
+            <h2 class="arcade-modal-title">🏆 TOP 10</h2>
+            <button id="btn-close-lb" type="button" class="arcade-circle-btn" aria-label="Close">✕</button>
+          </div>
+
+          <div class="lb-filter-row" id="lb-filter-row">
+            <button type="button" class="lb-chip active" data-lb-level="all">ALL</button>
+            <button type="button" class="lb-chip" data-lb-level="1">S1</button>
+            <button type="button" class="lb-chip" data-lb-level="2">S2</button>
+            <button type="button" class="lb-chip" data-lb-level="3">S3</button>
+            <button type="button" class="lb-chip" data-lb-level="4">S4</button>
+            <button type="button" class="lb-chip" data-lb-level="5">S5</button>
+          </div>
+
+          <div class="lb-list" id="lb-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="src/game.js"></script>
+</body>
+</html>
