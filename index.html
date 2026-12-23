@@ -3,71 +3,112 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>MM Cafe Dash</title>
-  <meta name="description" content="MM Cafe Dash — Fast-paced arcade cafe serving game starring Hanna, Iris, and Wai." />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23e63950'/%3E%3Ccircle cx='32' cy='34' r='18' fill='%23ffffff'/%3E%3Cpath d='M20 34h24c0 7-5 12-12 12s-12-5-12-12z' fill='%23ffc837'/%3E%3Cpath d='M24 31c3-4 6 4 8 0s5 4 8-1' fill='none' stroke='%23e63950' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="styles.css" />
+  <title>M.M. Café Dash</title>
+  <meta name="description" content="M.M. Café Dash — Fast-paced Western bistro & hospitality time-management arcade game starring Hanna, Iris, and Wai." />
+  <meta name="theme-color" content="#8E1B22" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23C41E2A'/%3E%3Ccircle cx='32' cy='35' r='18' fill='%23FBF4EA'/%3E%3Cpath d='M18 35h28c0 8-6 13-14 13s-14-5-14-13z' fill='%23E3B04B'/%3E%3Cpath d='M23 31c3-4 6 4 9 0s6 4 9-1' fill='none' stroke='%238E1B22' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
 </head>
 <body>
   <div id="viewport" class="viewport">
-    <!-- Subtle non-blocking hint on narrow portrait phones -->
-    <div id="rotate-pill" class="rotate-pill hidden">↻ Rotate phone for full screen</div>
+    <!-- Fullscreen Portrait Guard (auto-pauses shift when rotated upright) -->
+    <div id="portrait-guard" class="portrait-guard hidden" role="dialog" aria-modal="true" aria-label="Rotate Device">
+      <div class="pg-checker"></div>
+      <div class="pg-card">
+        <svg class="pg-phone-svg" viewBox="0 0 120 120" width="110" height="110" aria-hidden="true">
+          <g class="pg-phone-rot">
+            <rect x="34" y="16" width="52" height="88" rx="10" fill="#1C1719" stroke="#E3B04B" stroke-width="5" />
+            <rect x="41" y="26" width="38" height="62" rx="4" fill="#C41E2A" />
+            <text x="60" y="61" text-anchor="middle" fill="#FBF4EA" font-family="Georgia, serif" font-weight="700" font-style="italic" font-size="14">M.M.</text>
+            <circle cx="60" cy="96" r="3.5" fill="#E3B04B" />
+          </g>
+          <path d="M92 38 A40 40 0 0 1 92 82" fill="none" stroke="#E3B04B" stroke-width="4" stroke-linecap="round" />
+          <polygon points="92,86 84,76 98,74" fill="#E3B04B" />
+        </svg>
+        <div class="pg-brand">M.M. <span>café</span></div>
+        <h2 class="pg-title">Please rotate your device to landscape</h2>
+        <p class="pg-sub">Built for wide 16:9 &amp; 16:10 phone and tablet play.</p>
+      </div>
+    </div>
 
-    <!-- Fixed 16:9 (1280x720) Arcade Stage scaled cleanly to any screen -->
+    <!-- Adaptive 16:10 .. 19.5:9 Arcade Stage (height fixed at 720 logical px) -->
     <div id="stage-root" class="stage-root">
+
+      <!-- =============================================================== -->
+      <!-- SCREEN 0: ANIMATED ARCADE INTRO & LOADING                       -->
+      <!-- =============================================================== -->
+      <section id="screen-intro" class="screen screen-intro" aria-label="Welcome to M.M. Café Dash">
+        <div class="intro-bg-base"></div>
+        <div class="intro-slash"></div>
+        <div class="intro-sunburst"></div>
+        <div class="intro-halftone"></div>
+        <div class="intro-checker intro-checker-top"></div>
+        <div class="intro-checker intro-checker-bottom"></div>
+
+        <button id="btn-intro-mute" type="button" class="arcade-circle-btn intro-mute-btn" aria-label="Mute Audio">🔊</button>
+
+        <div class="intro-triptych" aria-hidden="true">
+          <div class="triptych-panel tp-1"><img src="assets/keyart/iris_hero.webp" alt="" /></div>
+          <div class="triptych-panel tp-2"><img src="assets/keyart/hanna_hero.webp" alt="" /></div>
+          <div class="triptych-panel tp-3"><img src="assets/keyart/wai_hero.webp" alt="" /></div>
+        </div>
+
+        <div class="intro-foreground">
+          <div class="intro-jp-tag">魅味カフェ · WESTERN BISTRO &amp; CAFÉ</div>
+          <div class="intro-logo-lockup">
+            <div class="intro-mm-row">
+              <span class="intro-mm">M.M.</span>
+              <span class="intro-cafe">café</span>
+            </div>
+            <div class="intro-dash-ribbon"><span>DASH!</span></div>
+          </div>
+          <div class="intro-tagline">TASTE &amp; STYLE · PROFESSIONAL · BEAUTIFUL · REAL</div>
+
+          <div class="intro-action-slot">
+            <div id="intro-loader" class="intro-loader">
+              <div class="intro-load-track">
+                <div id="intro-load-fill" class="intro-load-fill"></div>
+              </div>
+              <div id="intro-load-pct" class="intro-load-pct tabular">LOADING 0%</div>
+            </div>
+            <button id="btn-tap-start" type="button" class="intro-start-btn hidden">
+              <span>TAP TO START</span>
+              <span class="intro-start-arrow">▶</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
       <!-- =============================================================== -->
       <!-- SCREEN 1: FIGHTER-SELECT CHARACTER ROSTER                       -->
       <!-- =============================================================== -->
-      <section id="screen-select" class="screen screen-select" aria-label="Choose Staff">
+      <section id="screen-select" class="screen screen-select hidden" aria-label="Choose Staff">
         <div id="hero-bg-slash" class="hero-bg-slash"></div>
         <div class="hero-speedlines"></div>
+        <div class="select-checker-strip"></div>
 
-        <!-- Top Bar -->
         <header class="select-topbar">
-          <div class="brand-emblem" aria-label="MM Cafe Dash">
-            <svg viewBox="0 0 340 72" width="320" height="68" class="logo-svg" role="img" aria-label="MM Cafe Dash">
-              <defs>
-                <linearGradient id="logoGold" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="#ffe57f"/>
-                  <stop offset="100%" stop-color="#f59e0b"/>
-                </linearGradient>
-                <linearGradient id="logoRed" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stop-color="#ff4d6d"/>
-                  <stop offset="100%" stop-color="#c9183a"/>
-                </linearGradient>
-              </defs>
-              <!-- Speed wing badge -->
-              <path d="M12 22 L48 10 L42 24 L56 20 L40 42 L18 46 Z" fill="url(#logoGold)" stroke="#1e1b24" stroke-width="4" stroke-linejoin="round"/>
-              <path d="M26 25 C22 19 14 23 19 30 L26 37 L33 30 C38 23 30 19 26 25 Z" fill="#e63950" stroke="#1e1b24" stroke-width="2.5"/>
-              <!-- MM CAFE -->
-              <text x="64" y="34" font-family="system-ui, -apple-system, 'Arial Black', Impact, sans-serif" font-weight="900" font-style="italic" font-size="30" letter-spacing="1.5" fill="#ffffff" stroke="#1e1b24" stroke-width="7" paint-order="stroke">MM CAFE</text>
-              <!-- DASH ribbon -->
-              <polygon points="62,40 226,40 216,66 52,66" fill="url(#logoRed)" stroke="#1e1b24" stroke-width="4" stroke-linejoin="round"/>
-              <text x="139" y="61" text-anchor="middle" font-family="system-ui, -apple-system, 'Arial Black', Impact, sans-serif" font-weight="900" font-style="italic" font-size="24" letter-spacing="5" fill="#ffe57f" stroke="#1e1b24" stroke-width="4.5" paint-order="stroke">DASH!</text>
-            </svg>
+          <div class="brand-emblem" aria-label="M.M. Café Dash">
+            <span class="emblem-mm">M.M.</span>
+            <span class="emblem-cafe">café</span>
+            <span class="emblem-dash">DASH!</span>
           </div>
 
           <div class="topbar-icons">
             <button id="btn-sel-lb" type="button" class="arcade-circle-btn" title="Top 10" aria-label="Top 10 Leaderboard">🏆</button>
-            <button id="btn-sel-bgm" type="button" class="arcade-circle-btn" title="Music" aria-label="Toggle Music">♪</button>
-            <button id="btn-sel-sfx" type="button" class="arcade-circle-btn" title="Sound" aria-label="Toggle Sound">🔊</button>
+            <button id="btn-sel-mute" type="button" class="arcade-circle-btn" title="Mute" aria-label="Toggle Mute">🔊</button>
           </div>
         </header>
 
-        <!-- Fighter Select Split Layout -->
         <div class="select-body">
-          <!-- Left: Hero Spotlight -->
           <div class="hero-stage">
             <div id="hero-watermark" class="hero-watermark">HANNA</div>
             <img id="hero-art-img" src="assets/keyart/hanna_hero.webp" alt="Selected staff" class="hero-art-img" />
-            <div id="hero-quote" class="hero-quote hidden">Let's go!</div>
+            <div id="hero-quote" class="hero-quote hidden">Ready for service!</div>
 
-            <!-- In-game chibi mini turntable -->
             <div class="chibi-pedestal" title="In-game sprite">
               <canvas id="select-chibi-canvas" width="110" height="120"></canvas>
             </div>
 
-            <!-- Hero Nameplate & Visual Stat Pips -->
             <div class="hero-info-dock">
               <div class="hero-title-row">
                 <span id="hero-role-tag" class="hero-role-tag">ASSISTANT</span>
@@ -78,18 +119,17 @@
 
               <div class="hero-super-tag">
                 <span id="hero-super-icon" class="super-icon-badge">⚡</span>
-                <span class="super-prefix">SUPER</span>
-                <strong id="hero-super-name">RUSH HOUR</strong>
+                <span class="super-prefix">SPECIAL</span>
+                <strong id="hero-super-name">EXPRESS SERVICE</strong>
               </div>
             </div>
           </div>
 
-          <!-- Right: Slanted Fighter Roster + PLAY -->
           <aside class="roster-column">
             <div class="roster-heading">SELECT STAFF</div>
             <div id="roster-list" class="roster-list" role="radiogroup" aria-label="Choose staff"></div>
             <button id="btn-to-stages" type="button" class="arcade-cta-btn">
-              <span>PLAY</span>
+              <span>SELECT STAGE</span>
               <span class="cta-arrow">▶</span>
             </button>
           </aside>
@@ -97,7 +137,7 @@
       </section>
 
       <!-- =============================================================== -->
-      <!-- SCREEN 2: 5-STAGE CAMPAIGN MAP                                  -->
+      <!-- SCREEN 2: 10-STAGE CAMPAIGN MAP (50 STARS)                      -->
       <!-- =============================================================== -->
       <section id="screen-stages" class="screen screen-stages hidden" aria-label="Select Stage">
         <header class="stages-topbar">
@@ -107,36 +147,34 @@
             <h2 class="stages-title">SELECT STAGE</h2>
           </div>
           <div class="stages-right-group">
-            <div class="total-stars-pill">★ <span id="total-stars-count">0</span> / 15</div>
+            <div class="total-stars-pill tabular">★ <span id="total-stars-count">0</span> / 50</div>
             <button id="btn-stages-lb" type="button" class="arcade-circle-btn" title="Top 10" aria-label="Top 10">🏆</button>
+            <button id="btn-stages-mute" type="button" class="arcade-circle-btn" title="Mute" aria-label="Toggle Mute">🔊</button>
           </div>
         </header>
 
         <div class="stage-map-arena">
-          <svg class="stage-path-svg" viewBox="0 0 1200 380" preserveAspectRatio="none" aria-hidden="true">
-            <path d="M 120 220 C 260 110, 360 110, 480 205 C 600 300, 720 110, 840 190 C 960 270, 1020 150, 1090 165"
-              fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="14" stroke-linecap="round" />
-            <path d="M 120 220 C 260 110, 360 110, 480 205 C 600 300, 720 110, 840 190 C 960 270, 1020 150, 1090 165"
-              fill="none" stroke="#ffc837" stroke-width="5" stroke-dasharray="12 12" stroke-linecap="round" />
-          </svg>
-          <div id="stage-cards-row" class="stage-cards-row"></div>
+          <div id="stage-cards-grid" class="stage-cards-grid"></div>
         </div>
 
         <footer class="stages-footer">
           <div class="stage-preview-info">
             <span id="stage-sel-code" class="stage-code-pill">STAGE 1</span>
-            <strong id="stage-sel-title" class="stage-sel-title">FIRST SHIFT</strong>
-            <span id="stage-sel-targets" class="stage-targets">★ 550 · ★★ 1,050 · ★★★ 1,550</span>
+            <div class="stage-sel-meta">
+              <strong id="stage-sel-title" class="stage-sel-title">FIRST SHIFT</strong>
+              <span id="stage-sel-highlight" class="stage-sel-highlight">Signature Omurice ★ · Color-Match Tables</span>
+            </div>
+            <span id="stage-sel-targets" class="stage-targets tabular">1★ 550 · 3★ 1,500 · 5★ 2,750</span>
           </div>
           <button id="btn-launch-stage" type="button" class="arcade-cta-btn arcade-cta-go">
-            <span>START</span>
+            <span>START SHIFT</span>
             <span class="cta-arrow">▶</span>
           </button>
         </footer>
       </section>
 
       <!-- =============================================================== -->
-      <!-- SCREEN 3: FULL 16:9 IN-GAME ARCADE STAGE                        -->
+      <!-- SCREEN 3: ADAPTIVE IN-GAME ARCADE STAGE                         -->
       <!-- =============================================================== -->
       <section id="screen-play" class="screen screen-play hidden" aria-label="Game Stage">
         <canvas id="game-canvas" width="1280" height="720"></canvas>
@@ -151,12 +189,15 @@
               <div class="hud-score-line">
                 <span class="hud-coin-ic">🪙</span>
                 <span id="hud-score" class="hud-score-val tabular">0</span>
+                <span id="hud-fever-chip" class="hud-fever-chip hidden">FEVER ×2</span>
               </div>
               <div class="hud-star-bar">
                 <div id="hud-star-fill" class="hud-star-fill"></div>
-                <span id="hud-pin-1" class="star-pin" style="left:35%">★</span>
-                <span id="hud-pin-2" class="star-pin" style="left:68%">★</span>
-                <span id="hud-pin-3" class="star-pin" style="left:98%">★</span>
+                <span id="hud-pin-1" class="star-pin">★</span>
+                <span id="hud-pin-2" class="star-pin">★</span>
+                <span id="hud-pin-3" class="star-pin">★</span>
+                <span id="hud-pin-4" class="star-pin">★</span>
+                <span id="hud-pin-5" class="star-pin">★</span>
               </div>
             </div>
           </div>
@@ -167,60 +208,97 @@
               <span class="timer-ic">⏱</span>
               <span id="hud-timer" class="hud-timer-val tabular">01:15</span>
             </div>
-            <div id="hud-combo-pop" class="hud-combo-pop hidden">×2</div>
+            <div id="hud-combo-wrap" class="hud-combo-wrap hidden">
+              <span id="hud-combo-val" class="hud-combo-val tabular">4×</span>
+              <div class="hud-combo-bar"><div id="hud-combo-fill" class="hud-combo-fill"></div></div>
+            </div>
+            <div id="hud-fever-bar-wrap" class="hud-fever-bar-wrap" title="Fever Gauge">
+              <span class="fever-lbl">FEVER</span>
+              <div class="hud-fever-track"><div id="hud-fever-fill" class="hud-fever-fill"></div></div>
+            </div>
           </div>
 
           <div class="hud-right">
             <div id="hud-hearts" class="hud-hearts" aria-label="Lives"></div>
-            <button id="btn-hud-bgm" type="button" class="hud-mini-btn" title="Music">♪</button>
-            <button id="btn-hud-sfx" type="button" class="hud-mini-btn" title="Sound">🔊</button>
-            <button id="btn-hud-pause" type="button" class="hud-mini-btn" title="Pause">❚❚</button>
+            <button id="btn-hud-mute" type="button" class="hud-mini-btn" title="Mute" aria-label="Toggle Mute">🔊</button>
+            <button id="btn-hud-pause" type="button" class="hud-mini-btn" title="Pause" aria-label="Pause">❚❚</button>
           </div>
         </div>
 
-        <!-- Bottom-Right Mobile-Thumb Control Deck -->
+        <!-- Bottom-Right Mobile Thumb Control Deck -->
         <div id="thumb-deck" class="thumb-deck">
-          <div class="hud-tray-pill" aria-label="Tray">
-            <div id="tray-slot-0" class="tray-orb"><span class="tray-empty-dot"></span></div>
-            <div id="tray-slot-1" class="tray-orb"><span class="tray-empty-dot"></span></div>
+          <div class="hud-tray-pill" aria-label="Serving Tray">
+            <button id="tray-slot-0" type="button" class="tray-orb" aria-label="Tray slot 1"><span class="tray-empty-dot"></span></button>
+            <button id="tray-slot-1" type="button" class="tray-orb" aria-label="Tray slot 2"><span class="tray-empty-dot"></span></button>
           </div>
 
-          <button id="btn-super" type="button" class="super-orb-btn" disabled aria-label="Super">
+          <button id="btn-super" type="button" class="super-orb-btn" disabled aria-label="Activate Special">
             <svg class="super-ring-svg" viewBox="0 0 100 100" aria-hidden="true">
               <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="8"/>
-              <circle id="super-ring-arc" cx="50" cy="50" r="44" fill="none" stroke="#ffc837" stroke-width="8" stroke-linecap="round" stroke-dasharray="276.46" stroke-dashoffset="276.46" transform="rotate(-90 50 50)"/>
+              <circle id="super-ring-arc" cx="50" cy="50" r="44" fill="none" stroke="#E3B04B" stroke-width="8" stroke-linecap="round" stroke-dasharray="276.46" stroke-dashoffset="276.46" transform="rotate(-90 50 50)"/>
             </svg>
             <span id="super-orb-icon" class="super-orb-icon">⚡</span>
             <span id="super-orb-pct" class="super-orb-pct tabular">0%</span>
           </button>
         </div>
 
-        <!-- Kinetic Countdown / Last Orders Banner -->
+        <!-- Tableside Finishing Interactive Tap-Burst Overlay (Western Signature Mechanic) -->
+        <div id="tableside-overlay" class="tableside-overlay hidden" role="button" tabindex="0" aria-label="Tap rapidly to finish signature dish">
+          <div id="tableside-card" class="tableside-card">
+            <div class="ts-kicker">CHEF'S TOUCH ★</div>
+            <div id="ts-title" class="ts-title">FRESH CRACKED PEPPER!</div>
+            <canvas id="ts-dish-canvas" width="110" height="80" class="ts-dish-canvas"></canvas>
+            <div class="ts-progress-row" id="ts-dots">
+              <span class="ts-dot"></span>
+              <span class="ts-dot"></span>
+              <span class="ts-dot"></span>
+              <span class="ts-dot"></span>
+              <span class="ts-dot"></span>
+              <span class="ts-dot"></span>
+            </div>
+            <div class="ts-tap-cta">TAP! (<span id="ts-tap-count" class="tabular">0/6</span>)</div>
+            <div class="ts-timer-track"><div id="ts-timer-fill" class="ts-timer-fill"></div></div>
+          </div>
+        </div>
+
+        <!-- Pre-Shift New-Feature Card during Countdown -->
+        <div id="preshift-pill" class="preshift-pill hidden">
+          <strong id="preshift-stage">STAGE 1 · FIRST SHIFT</strong>
+          <span id="preshift-highlight">Signature Omurice ★ · Color-Match Tables</span>
+        </div>
+
+        <!-- Kinetic Countdown / Peak Hour / Fever / Last Orders Banner -->
         <div id="banner-layer" class="banner-layer hidden" aria-live="polite">
           <div id="banner-text" class="banner-text">3</div>
         </div>
 
-        <!-- Street Fighter / Persona SUPER Cut-In -->
+        <!-- Persona-Style Special / Fever Cut-In -->
         <div id="super-cutin" class="super-cutin hidden" aria-hidden="true">
           <div id="cutin-band" class="cutin-band">
             <img id="cutin-hero" src="assets/keyart/hanna_hero.webp" alt="" class="cutin-hero" />
             <div class="cutin-text-wrap">
               <span id="cutin-char" class="cutin-char">HANNA</span>
-              <span id="cutin-move" class="cutin-move">RUSH HOUR!</span>
+              <span id="cutin-move" class="cutin-move">EXPRESS SERVICE!</span>
             </div>
           </div>
         </div>
       </section>
 
       <!-- =============================================================== -->
-      <!-- OVERLAY: PAUSE                                                  -->
+      <!-- OVERLAY: PAUSE & SETTINGS                                       -->
       <!-- =============================================================== -->
       <div id="overlay-pause" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Paused">
         <div class="arcade-modal modal-pause">
           <h2 class="arcade-modal-title">PAUSED</h2>
+          <div class="pause-toggles">
+            <button id="btn-set-master" type="button" class="setting-chip">🔊 Sound: ON</button>
+            <button id="btn-set-bgm" type="button" class="setting-chip">♪ Music: ON</button>
+            <button id="btn-set-sfx" type="button" class="setting-chip">🔔 SFX: ON</button>
+            <button id="btn-set-shake" type="button" class="setting-chip">〰 Shake: ON</button>
+          </div>
           <div class="pause-btn-col">
-            <button id="btn-resume" type="button" class="arcade-cta-btn">RESUME ▶</button>
-            <button id="btn-pause-retry" type="button" class="arcade-sec-btn">↻ RETRY</button>
+            <button id="btn-resume" type="button" class="arcade-cta-btn"><span>RESUME ▶</span></button>
+            <button id="btn-pause-retry" type="button" class="arcade-sec-btn">↻ RESTART SHIFT</button>
             <button id="btn-pause-stages" type="button" class="arcade-sec-btn">STAGES</button>
             <button id="btn-pause-staff" type="button" class="arcade-sec-btn">STAFF</button>
           </div>
@@ -228,16 +306,17 @@
       </div>
 
       <!-- =============================================================== -->
-      <!-- OVERLAY: STAGE CLEAR / TRY AGAIN CELEBRATION                    -->
+      <!-- OVERLAY: 1-TO-5 STAR STAGE RESULTS                              -->
       <!-- =============================================================== -->
       <div id="overlay-results" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Stage Results">
         <div class="results-card">
-          <div id="results-ribbon" class="results-ribbon">STAGE CLEAR!</div>
+          <div id="results-ribbon" class="results-ribbon">SHIFT COMPLETE!</div>
 
           <div class="results-split">
             <div class="results-hero-col">
               <div class="sunburst-bg"></div>
               <img id="results-hero-img" src="assets/keyart/hanna_hero.webp" alt="" class="results-hero-img" />
+              <div id="results-rank-pill" class="results-rank-pill">HEAD SERVER</div>
             </div>
 
             <div class="results-main-col">
@@ -245,17 +324,25 @@
                 <span class="big-star" id="res-star-1">★</span>
                 <span class="big-star" id="res-star-2">★</span>
                 <span class="big-star" id="res-star-3">★</span>
+                <span class="big-star" id="res-star-4">★</span>
+                <span class="big-star" id="res-star-5">★</span>
               </div>
 
               <div class="results-score-box">
                 <span id="new-best-pill" class="new-best-pill hidden">NEW BEST!</span>
                 <div class="results-score-num tabular" id="res-score-num">0</div>
+                <div class="results-target-track">
+                  <div id="results-target-fill" class="results-target-fill"></div>
+                </div>
+                <div id="results-target-label" class="results-target-label tabular">1★ TARGET: 550</div>
               </div>
 
               <div class="results-mini-stats">
-                <div class="mini-stat-chip"><span>👤</span><strong id="res-served">0</strong></div>
-                <div class="mini-stat-chip"><span>🪙</span><strong id="res-tips">+0</strong></div>
-                <div class="mini-stat-chip"><span>🔥</span><strong id="res-chain">×1</strong></div>
+                <div class="mini-stat-chip"><span class="ms-lbl">GUESTS</span><strong id="res-served">0</strong></div>
+                <div class="mini-stat-chip"><span class="ms-lbl">TIPS</span><strong id="res-tips">+0</strong></div>
+                <div class="mini-stat-chip"><span class="ms-lbl">COMBO</span><strong id="res-combo">0×</strong></div>
+                <div class="mini-stat-chip"><span class="ms-lbl">FEVER</span><strong id="res-fever">0</strong></div>
+                <div class="mini-stat-chip"><span class="ms-lbl">TOUCH</span><strong id="res-touch">0</strong></div>
               </div>
 
               <form id="score-submit-form" class="arcade-save-row">
@@ -265,7 +352,7 @@
               <div id="submit-feedback" class="submit-feedback" aria-live="polite"></div>
 
               <div class="results-actions">
-                <button id="btn-next-stage" type="button" class="arcade-cta-btn arcade-cta-next">NEXT STAGE ▶</button>
+                <button id="btn-next-stage" type="button" class="arcade-cta-btn arcade-cta-next"><span>NEXT LEVEL ▶</span></button>
                 <button id="btn-res-retry" type="button" class="arcade-sec-btn">↻ RETRY</button>
                 <button id="btn-res-stages" type="button" class="arcade-sec-btn">STAGES</button>
               </div>
@@ -275,7 +362,7 @@
       </div>
 
       <!-- =============================================================== -->
-      <!-- OVERLAY: TOP 10 ARCADE LEADERBOARD                              -->
+      <!-- OVERLAY: TOP 10 LEADERBOARD                                     -->
       <!-- =============================================================== -->
       <div id="overlay-leaderboard" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Top 10 Leaderboard">
         <div class="arcade-modal modal-lb">
@@ -283,22 +370,13 @@
             <h2 class="arcade-modal-title">🏆 TOP 10</h2>
             <button id="btn-close-lb" type="button" class="arcade-circle-btn" aria-label="Close">✕</button>
           </div>
-
-          <div class="lb-filter-row" id="lb-filter-row">
-            <button type="button" class="lb-chip active" data-lb-level="all">ALL</button>
-            <button type="button" class="lb-chip" data-lb-level="1">S1</button>
-            <button type="button" class="lb-chip" data-lb-level="2">S2</button>
-            <button type="button" class="lb-chip" data-lb-level="3">S3</button>
-            <button type="button" class="lb-chip" data-lb-level="4">S4</button>
-            <button type="button" class="lb-chip" data-lb-level="5">S5</button>
-          </div>
-
+          <div class="lb-filter-row" id="lb-filter-row"></div>
           <div class="lb-list" id="lb-list"></div>
         </div>
       </div>
     </div>
   </div>
 
-  <script type="module" src="src/game.js"></script>
+  <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

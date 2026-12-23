@@ -1,0 +1,24 @@
+{
+  "name": "mm-cafe-dash",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4173 --host 127.0.0.1",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@fontsource/anton": "^5.1.1",
+    "@fontsource/great-vibes": "^5.1.1",
+    "@fontsource/playfair-display": "^5.1.1",
+    "@fontsource/plus-jakarta-sans": "^5.1.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.7"
+  }
+}

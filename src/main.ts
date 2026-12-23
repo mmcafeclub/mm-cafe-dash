@@ -1,0 +1,1254 @@
+import '@fontsource/anton/latin-400.css';
+import '@fontsource/great-vibes/latin-400.css';
+import '@fontsource/playfair-display/latin-700.css';
+import '@fontsource/plus-jakarta-sans/latin-600.css';
+import '@fontsource/plus-jakarta-sans/latin-800.css';
+
+import './styles/tokens.css';
+import './styles/intro.css';
+import './styles/screens.css';
+import './styles/hud.css';
+import './styles/modals.css';
+
+import { sound } from './audio/audio.ts';
+import {
+  CHARACTERS,
+  CHARACTER_MAP,
+  GAME_TITLE,
+  LEVELS,
+  LEVEL_MAP,
+  RULES,
+  STAR_TITLES,
+} from './core/config.ts';
+import type {
+  CharacterConfig,
+  CharacterId,
+  GameSettings,
+  GameState,
+  SeenTips,
+  SignatureFlair,
+} from './core/types.ts';
+import { computeVenueLayout } from './core/venue.ts';
+import { drawCharacterFrame, preloadAllAssets } from './render/assets.ts';
+import { drawDishIcon } from './render/dishes.ts';
+import { invalidateEnvironmentCache } from './render/environment.ts';
+import { hitTestScene, renderGameScene, type HitTarget } from './render/renderer.ts';
+import { fetchTop10, submitScore } from './services/leaderboard.ts';
+import {
+  isLevelUnlocked,
+  loadProgress,
+  loadSettings,
+  saveLevelResult,
+  saveSettings,
+} from './services/storage.ts';
+import {
+  cancelQueuedAction,
+  handleDishDropTap,
+  handlePassWindowTap,
+  handleTableTap,
+  handleTraySlotTap,
+  seatGroupAtTable,
+  triggerSuper,
+} from './sim/actions.ts';
+import { updateSimulation } from './sim/simulation.ts';
+import { createGameState, relayoutGameState } from './sim/state.ts';
+import { tapTablesidePrompt } from './sim/tableside.ts';
+import {
+  applyViewportToDOM,
+  computeViewportMetrics,
+  tryLockLandscape,
+  type ViewportMetrics,
+} from './ui/viewport.ts';
+
+type ScreenName = 'intro' | 'select' | 'stages' | 'play';
+
+const params = new URLSearchParams(window.location.search);
+const QA_MODE = params.get('qa') === '1';
+const UNLOCK_ALL = QA_MODE || params.get('unlockAll') === '1';
+const DIRECT_LEVEL = params.get('level') ? Number(params.get('level')) : null;
+
+const WALK_SHOWCASE = [
+  { anim: 'walk_s', flipX: false },
+  { anim: 'walk_se', flipX: false },
+  { anim: 'walk_e', flipX: false },
+  { anim: 'walk_ne', flipX: false },
+  { anim: 'walk_n', flipX: false },
+  { anim: 'walk_ne', flipX: true },
+  { anim: 'walk_e', flipX: true },
+  { anim: 'walk_se', flipX: true },
+];
+
+const FLAIR_TITLES: Record<SignatureFlair, string> = {
+  pepper: 'FRESH CRACKED PEPPER!',
+  glaze: 'DEMI-GLACE SWIRL!',
+  garnish: 'ARTISAN GARNISH!',
+};
+
+function el<T extends Element = HTMLElement>(id: string): T {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`Missing DOM element #${id}`);
+  return node as unknown as T;
+}
+
+const dom = {
+  portraitGuard: el('portrait-guard'),
+  stageRoot: el('stage-root'),
+
+  // Screens
+  screenIntro: el('screen-intro'),
+  screenSelect: el('screen-select'),
+  screenStages: el('screen-stages'),
+  screenPlay: el('screen-play'),
+
+  // Intro
+  introLoader: el('intro-loader'),
+  introLoadFill: el('intro-load-fill'),
+  introLoadPct: el('intro-load-pct'),
+  btnTapStart: el<HTMLButtonElement>('btn-tap-start'),
+  btnIntroMute: el<HTMLButtonElement>('btn-intro-mute'),
+
+  // Select
+  btnSelLb: el<HTMLButtonElement>('btn-sel-lb'),
+  btnSelMute: el<HTMLButtonElement>('btn-sel-mute'),
+  heroWatermark: el('hero-watermark'),
+  heroArtImg: el<HTMLImageElement>('hero-art-img'),
+  heroQuote: el('hero-quote'),
+  selectChibiCanvas: el<HTMLCanvasElement>('select-chibi-canvas'),
+  heroRoleTag: el('hero-role-tag'),
+  heroName: el('hero-name'),
+  heroStatBars: el('hero-stat-bars'),
+  heroSuperIcon: el('hero-super-icon'),
+  heroSuperName: el('hero-super-name'),
+  rosterList: el('roster-list'),
+  btnToStages: el<HTMLButtonElement>('btn-to-stages'),
+
+  // Stage Map
+  btnBackStaff: el<HTMLButtonElement>('btn-back-staff'),
+  stagesBust: el<HTMLImageElement>('stages-bust'),
+  totalStarsCount: el('total-stars-count'),
+  btnStagesLb: el<HTMLButtonElement>('btn-stages-lb'),
+  btnStagesMute: el<HTMLButtonElement>('btn-stages-mute'),
+  stageCardsGrid: el('stage-cards-grid'),
+  stageSelCode: el('stage-sel-code'),
+  stageSelTitle: el('stage-sel-title'),
+  stageSelHighlight: el('stage-sel-highlight'),
+  stageSelTargets: el('stage-sel-targets'),
+  btnLaunchStage: el<HTMLButtonElement>('btn-launch-stage'),
+
+  // Gameplay HUD
+  canvas: el<HTMLCanvasElement>('game-canvas'),
+  hudBust: el<HTMLImageElement>('hud-bust'),
+  hudScore: el('hud-score'),
+  hudFeverChip: el('hud-fever-chip'),
+  hudStarFill: el('hud-star-fill'),
+  hudPins: [1, 2, 3, 4, 5].map((i) => el(`hud-pin-${i}`)),
+  hudStagePill: el('hud-stage-pill'),
+  hudTimerPill: el('hud-timer-pill'),
+  hudTimer: el('hud-timer'),
+  hudComboWrap: el('hud-combo-wrap'),
+  hudComboVal: el('hud-combo-val'),
+  hudComboFill: el('hud-combo-fill'),
+  hudFeverWrap: el('hud-fever-bar-wrap'),
+  hudFeverFill: el('hud-fever-fill'),
+  hudHearts: el('hud-hearts'),
+  btnHudMute: el<HTMLButtonElement>('btn-hud-mute'),
+  btnHudPause: el<HTMLButtonElement>('btn-hud-pause'),
+  traySlots: [el<HTMLButtonElement>('tray-slot-0'), el<HTMLButtonElement>('tray-slot-1')],
+  btnSuper: el<HTMLButtonElement>('btn-super'),
+  superRingArc: el<SVGCircleElement>('super-ring-arc'),
+  superOrbIcon: el('super-orb-icon'),
+  superOrbPct: el('super-orb-pct'),
+
+  // Tableside Finishing Overlay
+  tsOverlay: el('tableside-overlay'),
+  tsCard: el('tableside-card'),
+  tsTitle: el('ts-title'),
+  tsDishCanvas: el<HTMLCanvasElement>('ts-dish-canvas'),
+  tsDots: Array.from(el('ts-dots').querySelectorAll('.ts-dot')),
+  tsTapCount: el('ts-tap-count'),
+  tsTimerFill: el('ts-timer-fill'),
+
+  // Banners & Cut-in
+  preshiftPill: el('preshift-pill'),
+  preshiftStage: el('preshift-stage'),
+  preshiftHighlight: el('preshift-highlight'),
+  bannerLayer: el('banner-layer'),
+  bannerText: el('banner-text'),
+  superCutin: el('super-cutin'),
+  cutinBand: el('cutin-band'),
+  cutinHero: el<HTMLImageElement>('cutin-hero'),
+  cutinChar: el('cutin-char'),
+  cutinMove: el('cutin-move'),
+
+  // Pause & Settings
+  overlayPause: el('overlay-pause'),
+  btnSetMaster: el<HTMLButtonElement>('btn-set-master'),
+  btnSetBgm: el<HTMLButtonElement>('btn-set-bgm'),
+  btnSetSfx: el<HTMLButtonElement>('btn-set-sfx'),
+  btnSetShake: el<HTMLButtonElement>('btn-set-shake'),
+  btnResume: el<HTMLButtonElement>('btn-resume'),
+  btnPauseRetry: el<HTMLButtonElement>('btn-pause-retry'),
+  btnPauseStages: el<HTMLButtonElement>('btn-pause-stages'),
+  btnPauseStaff: el<HTMLButtonElement>('btn-pause-staff'),
+
+  // Results
+  overlayResults: el('overlay-results'),
+  resultsRibbon: el('results-ribbon'),
+  resultsHeroImg: el<HTMLImageElement>('results-hero-img'),
+  resultsRankPill: el('results-rank-pill'),
+  resStars: [1, 2, 3, 4, 5].map((i) => el(`res-star-${i}`)),
+  newBestPill: el('new-best-pill'),
+  resScoreNum: el('res-score-num'),
+  resultsTargetFill: el('results-target-fill'),
+  resultsTargetLabel: el('results-target-label'),
+  resServed: el('res-served'),
+  resTips: el('res-tips'),
+  resCombo: el('res-combo'),
+  resFever: el('res-fever'),
+  resTouch: el('res-touch'),
+  scoreSubmitForm: el<HTMLFormElement>('score-submit-form'),
+  playerNameInput: el<HTMLInputElement>('player-name-input'),
+  btnSubmitScore: el<HTMLButtonElement>('btn-submit-score'),
+  submitFeedback: el('submit-feedback'),
+  btnNextStage: el<HTMLButtonElement>('btn-next-stage'),
+  btnResRetry: el<HTMLButtonElement>('btn-res-retry'),
+  btnResStages: el<HTMLButtonElement>('btn-res-stages'),
+
+  // Leaderboard
+  overlayLb: el('overlay-leaderboard'),
+  btnCloseLb: el<HTMLButtonElement>('btn-close-lb'),
+  lbFilterRow: el('lb-filter-row'),
+  lbList: el('lb-list'),
+};
+
+const ctx = dom.canvas.getContext('2d')!;
+
+// App State
+let settings: GameSettings = loadSettings();
+sound.applySettings(settings);
+
+let viewport: ViewportMetrics = computeViewportMetrics();
+let activeScreen: ScreenName = 'intro';
+let selectedCharId: CharacterId = 'hanna';
+let selectedLevelId = 1;
+let lbFilter = 'all';
+let lastSubmittedId: string | null = null;
+let assetsReady = false;
+
+let gameState: GameState | null = null;
+let lastFrameTime = 0;
+let uiClock = 0;
+let hoverTarget: HitTarget | null = null;
+let draggingQueueId: number | null = null;
+let dragPos = { x: 0, y: 0 };
+let pointerDownPos = { x: 0, y: 0 };
+let pointerMovedEnough = false;
+
+const seenTips: SeenTips = {
+  seat: false,
+  order: false,
+  pickup: false,
+  serve: false,
+  check: false,
+  clear: false,
+  drop: false,
+};
+
+let quoteTimeout: number | null = null;
+let cutinTimeout: number | null = null;
+let bannerTimeout: number | null = null;
+let resultTimers: number[] = [];
+
+// Diff signatures to eliminate per-frame DOM churn
+let lastHeartsSig = '';
+let lastTraySig = '';
+let lastScoreStr = '';
+let lastTimerStr = '';
+let lastTsDishId = '';
+let lastTsTaps = -1;
+
+/* ========================================================================= */
+/* Viewport Adaptation & Portrait Guard                                      */
+/* ========================================================================= */
+
+function syncCanvasResolution(): void {
+  const w = viewport.stageW;
+  const h = viewport.stageH;
+  const dpr = viewport.dpr;
+  if (dom.canvas.width !== Math.round(w * dpr) || dom.canvas.height !== Math.round(h * dpr)) {
+    dom.canvas.width = Math.round(w * dpr);
+    dom.canvas.height = Math.round(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    invalidateEnvironmentCache();
+  }
+}
+
+function handleResize(): void {
+  viewport = computeViewportMetrics();
+  applyViewportToDOM(dom.stageRoot, viewport);
+  syncCanvasResolution();
+
+  dom.portraitGuard.classList.toggle('hidden', !viewport.isPortrait);
+  if (viewport.isPortrait && activeScreen === 'play' && gameState && (gameState.phase === 'playing' || gameState.phase === 'closing')) {
+    pauseGame();
+  }
+
+  if (gameState) {
+    const newLayout = computeVenueLayout(viewport.stageW, viewport.safeInsets, Boolean(gameState.level.boothTableId));
+    relayoutGameState(gameState, newLayout);
+  }
+}
+
+/* ========================================================================= */
+/* Settings & Mute Sync                                                      */
+/* ========================================================================= */
+
+function syncSettingsUI(): void {
+  sound.applySettings(settings);
+  saveSettings(settings);
+  const muted = settings.masterMuted;
+  [dom.btnIntroMute, dom.btnSelMute, dom.btnStagesMute, dom.btnHudMute].forEach((b) => {
+    b.classList.toggle('muted', muted);
+    b.textContent = muted ? '🔇' : '🔊';
+  });
+  dom.btnSetMaster.textContent = muted ? '🔇 Sound: OFF' : '🔊 Sound: ON';
+  dom.btnSetMaster.classList.toggle('off', muted);
+  dom.btnSetBgm.textContent = settings.bgmMuted ? '♪ Music: OFF' : '♪ Music: ON';
+  dom.btnSetBgm.classList.toggle('off', settings.bgmMuted);
+  dom.btnSetSfx.textContent = settings.sfxMuted ? '🔔 SFX: OFF' : '🔔 SFX: ON';
+  dom.btnSetSfx.classList.toggle('off', settings.sfxMuted);
+  dom.btnSetShake.textContent = settings.reducedShake ? '〰 Shake: OFF' : '〰 Shake: ON';
+  dom.btnSetShake.classList.toggle('off', settings.reducedShake);
+}
+
+function toggleMasterMute(): void {
+  sound.unlock();
+  settings.masterMuted = !settings.masterMuted;
+  syncSettingsUI();
+  if (!settings.masterMuted) sound.click();
+}
+
+/* ========================================================================= */
+/* Screen Navigation                                                         */
+/* ========================================================================= */
+
+function applyCharacterTheme(ch: CharacterConfig): void {
+  const root = document.documentElement.style;
+  root.setProperty('--hero-accent', ch.accent);
+  root.setProperty('--hero-light', ch.accentLight);
+  root.setProperty('--hero-dark', ch.accentDark);
+}
+
+function showScreen(name: ScreenName): void {
+  activeScreen = name;
+  dom.screenIntro.classList.toggle('hidden', name !== 'intro');
+  dom.screenSelect.classList.toggle('hidden', name !== 'select');
+  dom.screenStages.classList.toggle('hidden', name !== 'stages');
+  dom.screenPlay.classList.toggle('hidden', name !== 'play');
+  dom.overlayPause.classList.add('hidden');
+  dom.overlayResults.classList.add('hidden');
+  dom.tsOverlay.classList.add('hidden');
+  dom.preshiftPill.classList.add('hidden');
+  if (name === 'stages') buildStageMap();
+  if (name !== 'play') sound.stopBgm();
+}
+
+/* ========================================================================= */
+/* Character Select                                                          */
+/* ========================================================================= */
+
+function buildRoster(): void {
+  dom.rosterList.innerHTML = '';
+  for (const ch of CHARACTERS) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.id = `roster-${ch.id}`;
+    card.className = `roster-card${ch.id === selectedCharId ? ' selected' : ''}`;
+    card.setAttribute('role', 'radio');
+    card.setAttribute('aria-checked', String(ch.id === selectedCharId));
+    card.style.setProperty('--card-accent', ch.accent);
+    card.innerHTML = `
+      <span class="roster-p1">1P</span>
+      <div class="roster-bust-wrap">
+        <img src="${ch.bustArt}" alt="${ch.displayName}" class="roster-bust" />
+      </div>
+      <div class="roster-meta">
+        <span class="roster-name">${ch.name}</span>
+        <span class="roster-tag">${ch.roleTag}</span>
+        <span class="roster-super-mini">${ch.special.icon} ${ch.special.name}</span>
+      </div>
+    `;
+    card.addEventListener('click', () => {
+      sound.unlock();
+      if (selectedCharId !== ch.id) {
+        sound.select();
+        selectCharacter(ch.id, true);
+      } else {
+        sound.click();
+        showHeroQuote(ch);
+      }
+    });
+    dom.rosterList.appendChild(card);
+  }
+  selectCharacter(selectedCharId, false);
+}
+
+function showHeroQuote(ch: CharacterConfig): void {
+  if (quoteTimeout !== null) window.clearTimeout(quoteTimeout);
+  dom.heroQuote.textContent = ch.lines.select[Math.floor(Math.random() * ch.lines.select.length)];
+  dom.heroQuote.classList.remove('hidden');
+  quoteTimeout = window.setTimeout(() => dom.heroQuote.classList.add('hidden'), 1500);
+}
+
+function selectCharacter(charId: CharacterId, animate: boolean): void {
+  const ch = CHARACTER_MAP[charId];
+  selectedCharId = charId;
+  applyCharacterTheme(ch);
+
+  for (const item of CHARACTERS) {
+    const node = document.getElementById(`roster-${item.id}`);
+    if (node) {
+      const on = item.id === charId;
+      node.classList.toggle('selected', on);
+      node.setAttribute('aria-checked', String(on));
+    }
+  }
+
+  dom.heroWatermark.textContent = ch.name;
+  dom.heroRoleTag.textContent = ch.roleTag;
+  dom.heroName.textContent = ch.name;
+  dom.heroSuperIcon.textContent = ch.special.icon;
+  dom.heroSuperName.textContent = ch.special.name;
+
+  dom.heroArtImg.classList.remove('enter');
+  dom.heroArtImg.src = ch.heroArt;
+  dom.heroArtImg.alt = ch.displayName;
+  if (animate) {
+    void dom.heroArtImg.offsetWidth;
+    dom.heroArtImg.classList.add('enter');
+    showHeroQuote(ch);
+  }
+
+  const statDefs = [
+    { icon: '⚡', label: 'SPEED', val: ch.pips.speed },
+    { icon: '★', label: 'TIPS', val: ch.pips.tips },
+    { icon: '♥', label: 'SERVICE', val: ch.pips.service },
+  ];
+  dom.heroStatBars.innerHTML = statDefs
+    .map(
+      (s) => `
+      <div class="stat-row">
+        <span class="stat-ic">${s.icon}</span>
+        <span class="stat-lbl">${s.label}</span>
+        <div class="stat-pips">
+          ${[1, 2, 3, 4, 5].map((i) => `<span class="stat-pip${i <= s.val ? ' on' : ''}"></span>`).join('')}
+        </div>
+      </div>`,
+    )
+    .join('');
+
+  dom.stagesBust.src = ch.bustArt;
+  dom.hudBust.src = ch.bustArt;
+}
+
+function renderSelectChibi(t: number): void {
+  if (activeScreen !== 'select') return;
+  const c = dom.selectChibiCanvas.getContext('2d');
+  if (!c) return;
+  c.clearRect(0, 0, 110, 120);
+  c.fillStyle = 'rgba(28, 23, 25, 0.25)';
+  c.beginPath();
+  c.ellipse(55, 108, 22, 6, 0, 0, Math.PI * 2);
+  c.fill();
+  const dir = WALK_SHOWCASE[Math.floor(t * 0.85) % WALK_SHOWCASE.length];
+  const frame = Math.floor(t * 6) % 3;
+  drawCharacterFrame(c, selectedCharId, dir.anim, frame, 55, 109, 102, dir.flipX);
+}
+
+/* ========================================================================= */
+/* 10-Stage Campaign Map                                                     */
+/* ========================================================================= */
+
+function buildStageMap(): void {
+  const prog = loadProgress();
+  let totalStars = 0;
+  let firstUnclear: number | null = null;
+
+  for (const lv of LEVELS) {
+    const earned = prog.stars[String(lv.id)] ?? 0;
+    totalStars += earned;
+    if (earned === 0 && firstUnclear === null && isLevelUnlocked(lv.id, prog, UNLOCK_ALL)) {
+      firstUnclear = lv.id;
+    }
+  }
+  dom.totalStarsCount.textContent = String(totalStars);
+  dom.stagesBust.src = CHARACTER_MAP[selectedCharId].bustArt;
+
+  if (!isLevelUnlocked(selectedLevelId, prog, UNLOCK_ALL)) {
+    selectedLevelId = firstUnclear ?? 1;
+  }
+
+  dom.stageCardsGrid.innerHTML = '';
+  for (const lv of LEVELS) {
+    const earned = prog.stars[String(lv.id)] ?? 0;
+    const unlocked = isLevelUnlocked(lv.id, prog, UNLOCK_ALL);
+    const isNext = firstUnclear === lv.id;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = `stage-node-${lv.id}`;
+    btn.disabled = !unlocked;
+    btn.className = `stage-node${lv.id === selectedLevelId ? ' selected' : ''}${unlocked ? '' : ' locked'}`;
+    btn.innerHTML = `
+      ${isNext && unlocked ? '<span class="stage-next-tag">NEXT</span>' : ''}
+      <div class="stage-node-head">
+        <div class="stage-num-badge">${lv.id}</div>
+        <span class="stage-node-chip">${lv.badge}</span>
+      </div>
+      <canvas class="stage-dish-canvas" width="68" height="58"></canvas>
+      <div class="stage-node-title">${lv.title}</div>
+      ${
+        unlocked
+          ? `<div class="stage-stars">${[1, 2, 3, 4, 5].map((i) => `<span class="stage-star${i <= earned ? ' on' : ''}">★</span>`).join('')}</div>`
+          : '<div class="stage-lock-pill">🔒 CLEAR PREV</div>'
+      }
+    `;
+
+    btn.addEventListener('click', () => {
+      if (!unlocked) return;
+      sound.unlock();
+      sound.select();
+      selectStage(lv.id);
+    });
+    btn.addEventListener('dblclick', () => {
+      if (!unlocked) return;
+      sound.unlock();
+      launchStage(lv.id);
+    });
+    dom.stageCardsGrid.appendChild(btn);
+
+    const dcv = btn.querySelector('canvas');
+    const dctx = dcv?.getContext('2d');
+    if (dctx) drawDishIcon(dctx, lv.featureIcon, 34, 32, 1.38, true);
+  }
+
+  selectStage(selectedLevelId);
+}
+
+function selectStage(levelId: number): void {
+  const lv = LEVEL_MAP[levelId];
+  if (!lv) return;
+  selectedLevelId = levelId;
+  for (const item of LEVELS) {
+    const node = document.getElementById(`stage-node-${item.id}`);
+    if (node) node.classList.toggle('selected', item.id === levelId);
+  }
+  dom.stageSelCode.textContent = lv.code;
+  dom.stageSelTitle.textContent = lv.title;
+  dom.stageSelHighlight.textContent = lv.newHighlight;
+  dom.stageSelTargets.textContent = `1★ ${lv.stars[0].toLocaleString()} · 3★ ${lv.stars[2].toLocaleString()} · 5★ ${lv.stars[4].toLocaleString()}`;
+}
+
+/* ========================================================================= */
+/* Launch, Events, HUD & Cut-Ins                                             */
+/* ========================================================================= */
+
+function clearResultTimers(): void {
+  resultTimers.forEach((id) => window.clearTimeout(id));
+  resultTimers = [];
+}
+
+function showBanner(text: string, duration = 0.78, feverStyle = false): void {
+  if (bannerTimeout !== null) window.clearTimeout(bannerTimeout);
+  dom.bannerText.textContent = text;
+  dom.bannerText.classList.toggle('fever', feverStyle);
+  dom.bannerLayer.classList.remove('hidden');
+  dom.bannerText.style.animation = 'none';
+  void dom.bannerText.offsetWidth;
+  dom.bannerText.style.animation = '';
+  bannerTimeout = window.setTimeout(() => dom.bannerLayer.classList.add('hidden'), duration * 1000);
+}
+
+function showCutin(kicker: string, headline: string): void {
+  if (cutinTimeout !== null) window.clearTimeout(cutinTimeout);
+  dom.cutinHero.src = CHARACTER_MAP[selectedCharId].heroArt;
+  dom.cutinChar.textContent = kicker;
+  dom.cutinMove.textContent = headline;
+  dom.superCutin.classList.remove('hidden');
+  dom.cutinBand.style.animation = 'none';
+  void dom.cutinBand.offsetWidth;
+  dom.cutinBand.style.animation = '';
+  cutinTimeout = window.setTimeout(() => dom.superCutin.classList.add('hidden'), 740);
+}
+
+function launchStage(levelId: number): void {
+  sound.unlock();
+  sound.confirm();
+  clearResultTimers();
+  selectedLevelId = levelId;
+  lastHeartsSig = '';
+  lastTraySig = '';
+  lastScoreStr = '';
+  lastTimerStr = '';
+  lastTsDishId = '';
+  lastTsTaps = -1;
+
+  gameState = createGameState(levelId, selectedCharId, viewport.stageW, viewport.safeInsets, QA_MODE);
+  const ch = gameState.character;
+  const lv = gameState.level;
+  applyCharacterTheme(ch);
+  invalidateEnvironmentCache();
+
+  const maxS = lv.stars[4];
+  lv.stars.forEach((thresh, i) => {
+    dom.hudPins[i].style.left = `${i === 4 ? 98 : Math.round((thresh / maxS) * 100)}%`;
+    dom.hudPins[i].classList.remove('lit');
+  });
+
+  dom.hudBust.src = ch.bustArt;
+  dom.hudStagePill.textContent = lv.code;
+  dom.superOrbIcon.textContent = ch.special.icon;
+  dom.preshiftStage.textContent = `${lv.code} · ${lv.title}`;
+  dom.preshiftHighlight.textContent = lv.newHighlight;
+
+  showScreen('play');
+  dom.preshiftPill.classList.remove('hidden');
+  updateHUD(true);
+  sound.startBgm(120 + Math.min(20, (lv.id - 1) * 2.5));
+}
+
+function drainEvents(): void {
+  if (!gameState || !gameState.events.length) return;
+  const events = gameState.events;
+  gameState.events = [];
+
+  for (const ev of events) {
+    switch (ev.type) {
+      case 'click': sound.click(); break;
+      case 'arrival': sound.arrival(); break;
+      case 'seat': sound.seat(); break;
+      case 'color_match': sound.colorMatch(); break;
+      case 'perfect_host': sound.perfectHost(); break;
+      case 'order': sound.order(); break;
+      case 'ready': sound.ready(); break;
+      case 'pickup': sound.pickup(); break;
+      case 'serve': sound.serve(ev.value ?? 1); break;
+      case 'double_serve': sound.doubleServe(ev.value ?? 2); break;
+      case 'reorder': sound.reorder(); break;
+      case 'coin': sound.coin(); break;
+      case 'bus': sound.bus(); break;
+      case 'dump': sound.dump(Boolean(ev.flag)); break;
+      case 'angry': sound.angry(); break;
+      case 'combo_step': sound.comboStep(ev.value ?? 1.5); break;
+      case 'star_pop': {
+        const starNum = ev.level ?? 1;
+        if (dom.hudPins[starNum - 1]) dom.hudPins[starNum - 1].classList.add('lit');
+        sound.starPop(starNum);
+        break;
+      }
+      case 'special':
+        sound.special();
+        showCutin(gameState.character.name, `${ev.text ?? gameState.character.special.name}!`);
+        break;
+      case 'fever_start':
+        sound.feverStart();
+        showCutin('M.M. CAFÉ', 'FEVER TIME! ×2');
+        break;
+      case 'peak_hour':
+        sound.peakHour();
+        break;
+      case 'tableside_tap':
+        sound.tablesideTap(ev.value ?? 1);
+        dom.tsCard.classList.remove('tap-bounce');
+        void dom.tsCard.offsetWidth;
+        dom.tsCard.classList.add('tap-bounce');
+        break;
+      case 'tableside_done':
+        sound.tablesideComplete(ev.value ?? 1);
+        break;
+      case 'closing':
+        sound.closing();
+        break;
+      case 'countdown':
+        sound.countdown(Boolean(ev.flag));
+        if (ev.flag) dom.preshiftPill.classList.add('hidden');
+        break;
+      case 'banner':
+        showBanner(ev.text ?? '', ev.text === 'FEVER TIME!' || ev.text === 'PEAK HOUR!' ? 0.95 : 0.72, ev.text === 'FEVER TIME!');
+        break;
+      case 'stage_end':
+        openResults(Boolean(ev.flag), ev.value ?? 0);
+        break;
+    }
+  }
+}
+
+function formatTimer(sec: number): string {
+  const s = Math.max(0, Math.ceil(sec));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function updateHUD(force = false): void {
+  if (!gameState) return;
+  const lv = gameState.level;
+
+  const scoreStr = gameState.displayScore.toLocaleString();
+  if (force || scoreStr !== lastScoreStr) {
+    lastScoreStr = scoreStr;
+    dom.hudScore.textContent = scoreStr;
+  }
+  const pct = Math.min(100, (gameState.score / Math.max(1, lv.stars[4])) * 100);
+  dom.hudStarFill.style.width = `${pct}%`;
+
+  const isClosing = gameState.phase === 'closing';
+  const timerStr = formatTimer(isClosing ? gameState.closingLeft : gameState.timeLeft);
+  if (force || timerStr !== lastTimerStr) {
+    lastTimerStr = timerStr;
+    dom.hudTimer.textContent = timerStr;
+  }
+  dom.hudTimerPill.classList.toggle('closing', isClosing);
+  dom.hudTimerPill.classList.toggle('urgent', gameState.phase === 'playing' && gameState.timeLeft <= 15);
+
+  // Combo pill + bar
+  if (gameState.comboCount >= 2) {
+    dom.hudComboWrap.classList.remove('hidden');
+    dom.hudComboVal.textContent = `${gameState.comboCount}×`;
+    dom.hudComboFill.style.width = `${Math.max(0, Math.min(100, (gameState.comboTimer / gameState.comboDuration) * 100))}%`;
+  } else {
+    dom.hudComboWrap.classList.add('hidden');
+  }
+
+  // Fever Gauge
+  const feverOn = gameState.feverTimer > 0;
+  dom.hudFeverChip.classList.toggle('hidden', !feverOn);
+  dom.hudFeverWrap.classList.toggle('active', feverOn);
+  const feverPct = feverOn
+    ? (gameState.feverTimer / gameState.feverDuration) * 100
+    : gameState.feverCharge;
+  dom.hudFeverFill.style.width = `${Math.max(0, Math.min(100, feverPct))}%`;
+
+  // Dynamic BGM energy
+  sound.setBgmEnergy(
+    120 + Math.min(18, (lv.id - 1) * 2) + (gameState.timeLeft < 20 || gameState.peakHourTimer > 0 ? 12 : 0),
+    feverOn,
+  );
+
+  // Reputation hearts (diff-checked, zero per-frame innerHTML rebuild!)
+  const heartsSig = String(gameState.reputation);
+  if (force || heartsSig !== lastHeartsSig) {
+    lastHeartsSig = heartsSig;
+    let html = '';
+    for (let i = 0; i < RULES.reputation; i++) {
+      html += `<span class="${i < gameState.reputation ? 'heart-on' : 'heart-off'}">♥</span>`;
+    }
+    dom.hudHearts.innerHTML = html;
+  }
+
+  // Tray Orbs (diff-checked!)
+  const traySig = gameState.waitress.hands.map((h) => `${h.kind}:${h.itemId}:${h.orphaned ? 1 : 0}`).join('|');
+  if (force || traySig !== lastTraySig) {
+    lastTraySig = traySig;
+    for (let i = 0; i < 2; i++) {
+      const orb = dom.traySlots[i];
+      const item = gameState.waitress.hands[i];
+      orb.classList.remove('filled', 'dirty', 'orphaned');
+      if (!item) {
+        orb.innerHTML = '<span class="tray-empty-dot"></span>';
+      } else {
+        orb.classList.add(item.kind === 'dirty' ? 'dirty' : item.orphaned ? 'orphaned' : 'filled');
+        orb.innerHTML = '<canvas width="50" height="50"></canvas>';
+        const c = orb.querySelector('canvas')?.getContext('2d');
+        if (c) drawDishIcon(c, item.kind === 'dirty' ? 'dirty' : item.itemId, 25, 27, 1.05, item.kind === 'food');
+      }
+    }
+  }
+
+  // Super Orb
+  const isActive = gameState.specialTimer > 0;
+  const isReady = gameState.specialCharge >= 100 && !isActive;
+  dom.btnSuper.classList.toggle('active', isActive);
+  dom.btnSuper.classList.toggle('ready', isReady);
+  dom.btnSuper.disabled = !isReady || (gameState.phase !== 'playing' && gameState.phase !== 'closing');
+  const ringLen = 276.46;
+  const ringFrac = isActive
+    ? gameState.specialTimer / gameState.character.special.duration
+    : gameState.specialCharge / 100;
+  dom.superRingArc.style.strokeDashoffset = String(ringLen * (1 - Math.max(0, Math.min(1, ringFrac))));
+  dom.superOrbPct.textContent = isActive ? `${gameState.specialTimer.toFixed(1)}s` : isReady ? 'GO!' : `${Math.round(gameState.specialCharge)}%`;
+
+  // Tableside Finishing Overlay sync
+  const ts = gameState.tablesidePrompt;
+  if (ts) {
+    dom.tsOverlay.classList.remove('hidden');
+    if (lastTsDishId !== ts.dishId) {
+      lastTsDishId = ts.dishId;
+      dom.tsTitle.textContent = FLAIR_TITLES[ts.flairType];
+      const tc = dom.tsDishCanvas.getContext('2d');
+      if (tc) {
+        tc.clearRect(0, 0, 110, 80);
+        drawDishIcon(tc, ts.dishId, 55, 42, 2.05, true);
+      }
+    }
+    if (lastTsTaps !== ts.taps) {
+      lastTsTaps = ts.taps;
+      dom.tsTapCount.textContent = `${ts.taps}/${ts.targetTaps}`;
+      dom.tsDots.forEach((dot, idx) => dot.classList.toggle('on', idx < ts.taps));
+    }
+    dom.tsTimerFill.style.width = `${Math.max(0, Math.min(100, (ts.timeLeft / ts.duration) * 100))}%`;
+  } else {
+    dom.tsOverlay.classList.add('hidden');
+    lastTsDishId = '';
+    lastTsTaps = -1;
+  }
+}
+
+/* ========================================================================= */
+/* Pause & Results                                                           */
+/* ========================================================================= */
+
+function pauseGame(): void {
+  if (!gameState || activeScreen !== 'play') return;
+  if (gameState.phase === 'playing' || gameState.phase === 'closing' || gameState.phase === 'countdown') {
+    gameState.prevPhase = gameState.phase;
+    gameState.phase = 'paused';
+    dom.overlayPause.classList.remove('hidden');
+  }
+}
+
+function resumeGame(): void {
+  if (!gameState || activeScreen !== 'play' || gameState.phase !== 'paused') return;
+  if (viewport.isPortrait) return;
+  gameState.phase = gameState.prevPhase ?? 'playing';
+  dom.overlayPause.classList.add('hidden');
+}
+
+function togglePause(): void {
+  if (!gameState || activeScreen !== 'play') return;
+  if (gameState.phase === 'paused') resumeGame();
+  else pauseGame();
+}
+
+function openResults(cleared: boolean, stars: number): void {
+  if (!gameState) return;
+  sound.stopBgm();
+  dom.tsOverlay.classList.add('hidden');
+  dom.preshiftPill.classList.add('hidden');
+  updateHUD(true);
+
+  const ch = gameState.character;
+  const lv = gameState.level;
+  const { isNewRecord } = saveLevelResult(lv.id, stars, gameState.score);
+
+  dom.resultsRibbon.textContent = cleared
+    ? stars === 5
+      ? 'M.M. PERFECTION!'
+      : 'SHIFT COMPLETE!'
+    : 'TRY AGAIN!';
+  dom.resultsRibbon.classList.toggle('fail', !cleared);
+  dom.resultsHeroImg.src = ch.heroArt;
+  dom.resultsRankPill.textContent = STAR_TITLES[stars] ?? STAR_TITLES[0];
+  dom.resServed.textContent = String(gameState.servedGuests);
+  dom.resTips.textContent = `+${gameState.tipScore.toLocaleString()}`;
+  dom.resCombo.textContent = `${gameState.maxCombo}×`;
+  dom.resFever.textContent = String(gameState.feverCount);
+  dom.resTouch.textContent = String(gameState.tablesidePerfects);
+  dom.newBestPill.classList.toggle('hidden', !isNewRecord || !cleared);
+  dom.btnSubmitScore.disabled = false;
+  dom.submitFeedback.textContent = '';
+
+  const nextAvailable = cleared && lv.id < LEVELS.length;
+  dom.btnNextStage.classList.toggle('hidden', !nextAvailable);
+
+  const pct1 = Math.min(100, (gameState.score / Math.max(1, lv.stars[0])) * 100);
+  dom.resultsTargetFill.style.width = `${pct1}%`;
+  dom.resultsTargetLabel.textContent = `1★ TARGET: ${lv.stars[0].toLocaleString()} · 5★ LEGEND: ${lv.stars[4].toLocaleString()}`;
+
+  dom.resStars.forEach((s) => s.classList.remove('earned'));
+  dom.resScoreNum.textContent = '0';
+  dom.overlayResults.classList.remove('hidden');
+
+  if (cleared) sound.victory();
+  else sound.fail();
+
+  const finalScore = gameState.score;
+  const rollStart = performance.now();
+  const rollDur = 700;
+  const rollStep = (now: number): void => {
+    if (dom.overlayResults.classList.contains('hidden')) return;
+    const u = Math.min(1, (now - rollStart) / rollDur);
+    dom.resScoreNum.textContent = Math.round(finalScore * (1 - Math.pow(1 - u, 3))).toLocaleString();
+    if (u < 1) requestAnimationFrame(rollStep);
+  };
+  requestAnimationFrame(rollStep);
+
+  clearResultTimers();
+  for (let i = 0; i < stars; i++) {
+    const tid = window.setTimeout(() => {
+      dom.resStars[i].classList.add('earned');
+      sound.starPop(i + 1);
+    }, 260 + i * 240);
+    resultTimers.push(tid);
+  }
+}
+
+/* ========================================================================= */
+/* Leaderboard                                                               */
+/* ========================================================================= */
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function buildLbFilters(): void {
+  dom.lbFilterRow.innerHTML = '';
+  const all = ['all', ...LEVELS.map((l) => String(l.id))];
+  for (const key of all) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `lb-chip${lbFilter === key ? ' active' : ''}`;
+    b.dataset.lbLevel = key;
+    b.textContent = key === 'all' ? 'ALL' : `S${key}`;
+    b.addEventListener('click', () => {
+      sound.click();
+      lbFilter = key;
+      void renderLeaderboard();
+    });
+    dom.lbFilterRow.appendChild(b);
+  }
+}
+
+async function renderLeaderboard(): Promise<void> {
+  dom.lbFilterRow.querySelectorAll('.lb-chip').forEach((b) => {
+    b.classList.toggle('active', (b as HTMLElement).dataset.lbLevel === lbFilter);
+  });
+  dom.lbList.innerHTML = '<div class="lb-empty">Loading...</div>';
+  try {
+    const rows = await fetchTop10(lbFilter);
+    if (!rows.length) {
+      dom.lbList.innerHTML = '<div class="lb-empty">No scores recorded yet!</div>';
+      return;
+    }
+    const medals = ['🥇', '🥈', '🥉'];
+    dom.lbList.innerHTML = rows
+      .map((r, i) => {
+        const ch = CHARACTER_MAP[r.characterId] ?? CHARACTERS[0];
+        const isNew = r.id === lastSubmittedId;
+        const starsStr = '★'.repeat(r.stars) + '☆'.repeat(Math.max(0, 5 - r.stars));
+        return `
+          <div class="lb-row rank-${i + 1}${isNew ? ' is-new' : ''}">
+            <span>${medals[i] ?? `#${i + 1}`}</span>
+            <img src="${ch.bustArt}" alt="${ch.displayName}" class="lb-bust" />
+            <span>${escapeHtml(r.name)}</span>
+            <span class="lb-stage">S${r.levelId}</span>
+            <span class="lb-stars">${starsStr}</span>
+            <span class="lb-score tabular">${r.score.toLocaleString()}</span>
+          </div>`;
+      })
+      .join('');
+  } catch {
+    dom.lbList.innerHTML = '<div class="lb-empty">Could not load scores</div>';
+  }
+}
+
+function openLeaderboard(): void {
+  sound.unlock();
+  sound.click();
+  if (activeScreen === 'play' && gameState && (gameState.phase === 'playing' || gameState.phase === 'closing')) {
+    pauseGame();
+  }
+  dom.overlayLb.classList.remove('hidden');
+  void renderLeaderboard();
+}
+
+/* ========================================================================= */
+/* Pointer / Touch Input Mapping                                             */
+/* ========================================================================= */
+
+function getCanvasCoords(ev: PointerEvent): { x: number; y: number } {
+  const rect = dom.canvas.getBoundingClientRect();
+  const stageW = gameState ? gameState.layout.stageW : viewport.stageW;
+  return {
+    x: ((ev.clientX - rect.left) / Math.max(1, rect.width)) * stageW,
+    y: ((ev.clientY - rect.top) / Math.max(1, rect.height)) * viewport.stageH,
+  };
+}
+
+dom.canvas.addEventListener('pointerdown', (ev) => {
+  if (ev.button === 2 || !gameState) return;
+  if (gameState.phase !== 'playing' && gameState.phase !== 'closing') return;
+  if (gameState.tablesidePrompt) return;
+  sound.unlock();
+
+  const pt = getCanvasCoords(ev);
+  pointerDownPos = pt;
+  pointerMovedEnough = false;
+  const hit = hitTestScene(gameState, pt.x, pt.y);
+
+  if (hit?.type === 'queue') {
+    const id = Number(hit.id);
+    draggingQueueId = id;
+    dragPos = pt;
+    gameState.selectedQueueId = id;
+    sound.click();
+    try { dom.canvas.setPointerCapture(ev.pointerId); } catch {}
+    return;
+  }
+
+  if (hit?.type === 'waypoint' && hit.queueIndex !== undefined) {
+    cancelQueuedAction(gameState, hit.queueIndex);
+    drainEvents();
+    return;
+  }
+
+  if (hit?.type === 'table') {
+    const tbl = gameState.tables.find((t) => t.id === hit.id);
+    if (tbl) handleTableTap(gameState, tbl, seenTips);
+  } else if (hit?.type === 'kitchen_window') {
+    handlePassWindowTap(gameState, Number(hit.id));
+  } else if (hit?.type === 'dish_drop') {
+    handleDishDropTap(gameState);
+  } else {
+    gameState.selectedQueueId = null;
+  }
+  drainEvents();
+});
+
+dom.canvas.addEventListener('pointermove', (ev) => {
+  if (!gameState) return;
+  const pt = getCanvasCoords(ev);
+  hoverTarget = hitTestScene(gameState, pt.x, pt.y);
+  dom.canvas.style.cursor = hoverTarget ? 'pointer' : 'default';
+  if (draggingQueueId !== null) {
+    dragPos = pt;
+    if (Math.hypot(pt.x - pointerDownPos.x, pt.y - pointerDownPos.y) > 8) {
+      pointerMovedEnough = true;
+    }
+  }
+});
+
+dom.canvas.addEventListener('pointerup', (ev) => {
+  if (draggingQueueId === null || !gameState) return;
+  const pt = getCanvasCoords(ev);
+  const droppedId = draggingQueueId;
+  draggingQueueId = null;
+  if (pointerMovedEnough) {
+    const hit = hitTestScene(gameState, pt.x, pt.y);
+    if (hit?.type === 'table') {
+      if (!seatGroupAtTable(gameState, droppedId, Number(hit.id), seenTips)) {
+        sound.angry();
+      }
+    }
+    drainEvents();
+  }
+});
+
+dom.canvas.addEventListener('contextmenu', (ev) => {
+  ev.preventDefault();
+  if (!gameState) return;
+  gameState.waitress.actionQueue = [];
+  gameState.selectedQueueId = null;
+});
+
+/* ========================================================================= */
+/* UI Event Wiring                                                           */
+/* ========================================================================= */
+
+dom.btnTapStart.addEventListener('click', () => {
+  sound.unlock();
+  sound.introSting();
+  tryLockLandscape();
+  if (DIRECT_LEVEL && LEVEL_MAP[DIRECT_LEVEL]) {
+    launchStage(DIRECT_LEVEL);
+  } else {
+    showScreen('select');
+  }
+});
+
+dom.screenIntro.addEventListener('click', (ev) => {
+  if (ev.target === dom.btnIntroMute || ev.target === dom.btnTapStart) return;
+  if (assetsReady && !dom.btnTapStart.classList.contains('hidden')) {
+    dom.btnTapStart.click();
+  }
+});
+
+[dom.btnIntroMute, dom.btnSelMute, dom.btnStagesMute, dom.btnHudMute].forEach((b) =>
+  b.addEventListener('click', toggleMasterMute),
+);
+
+dom.btnSetMaster.addEventListener('click', toggleMasterMute);
+dom.btnSetBgm.addEventListener('click', () => {
+  sound.unlock();
+  settings.bgmMuted = !settings.bgmMuted;
+  syncSettingsUI();
+});
+dom.btnSetSfx.addEventListener('click', () => {
+  sound.unlock();
+  settings.sfxMuted = !settings.sfxMuted;
+  syncSettingsUI();
+  if (!settings.sfxMuted) sound.click();
+});
+dom.btnSetShake.addEventListener('click', () => {
+  settings.reducedShake = !settings.reducedShake;
+  syncSettingsUI();
+  sound.click();
+});
+
+dom.btnToStages.addEventListener('click', () => {
+  sound.unlock();
+  sound.confirm();
+  showScreen('stages');
+});
+dom.btnBackStaff.addEventListener('click', () => {
+  sound.unlock();
+  sound.click();
+  showScreen('select');
+});
+dom.btnLaunchStage.addEventListener('click', () => launchStage(selectedLevelId));
+
+dom.btnSelLb.addEventListener('click', openLeaderboard);
+dom.btnStagesLb.addEventListener('click', openLeaderboard);
+dom.btnCloseLb.addEventListener('click', () => dom.overlayLb.classList.add('hidden'));
+
+dom.btnHudPause.addEventListener('click', togglePause);
+dom.btnResume.addEventListener('click', resumeGame);
+dom.btnPauseRetry.addEventListener('click', () => launchStage(selectedLevelId));
+dom.btnPauseStages.addEventListener('click', () => showScreen('stages'));
+dom.btnPauseStaff.addEventListener('click', () => showScreen('select'));
+
+dom.btnSuper.addEventListener('click', () => {
+  if (!gameState) return;
+  sound.unlock();
+  triggerSuper(gameState);
+  drainEvents();
+});
+
+dom.traySlots.forEach((btn, idx) => {
+  btn.addEventListener('click', () => {
+    if (!gameState) return;
+    sound.unlock();
+    handleTraySlotTap(gameState, idx);
+    drainEvents();
+  });
+});
+
+dom.tsOverlay.addEventListener('pointerdown', (ev) => {
+  ev.stopPropagation();
+  if (!gameState) return;
+  sound.unlock();
+  tapTablesidePrompt(gameState);
+  drainEvents();
+});
+
+dom.btnNextStage.addEventListener('click', () => launchStage(Math.min(LEVELS.length, selectedLevelId + 1)));
+dom.btnResRetry.addEventListener('click', () => launchStage(selectedLevelId));
+dom.btnResStages.addEventListener('click', () => showScreen('stages'));
+
+dom.scoreSubmitForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  if (!gameState || gameState.scoreSubmitted) return;
+  const name = dom.playerNameInput.value.trim() || 'GUEST';
+  dom.btnSubmitScore.disabled = true;
+  try {
+    const res = await submitScore({
+      name,
+      levelId: gameState.level.id,
+      characterId: gameState.character.id,
+      score: gameState.score,
+      stars: gameState.finalStars,
+      served: gameState.servedGuests,
+      maxCombo: gameState.maxCombo,
+    });
+    gameState.scoreSubmitted = true;
+    lastSubmittedId = res.entry.id;
+    sound.starPop(5);
+    dom.submitFeedback.textContent = res.rank ? `🏆 RANK #${res.rank}!` : 'SAVED!';
+  } catch {
+    dom.btnSubmitScore.disabled = false;
+    dom.submitFeedback.textContent = 'Save failed — please retry';
+  }
+});
+
+window.addEventListener('keydown', (ev) => {
+  const tag = (ev.target as HTMLElement | null)?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (ev.code === 'Space') {
+    ev.preventDefault();
+    if (activeScreen === 'intro' && assetsReady) {
+      dom.btnTapStart.click();
+    } else if (activeScreen === 'play' && gameState) {
+      if (gameState.tablesidePrompt) tapTablesidePrompt(gameState);
+      else triggerSuper(gameState);
+      drainEvents();
+    }
+  } else if (ev.code === 'Escape') {
+    if (!dom.overlayLb.classList.contains('hidden')) dom.overlayLb.classList.add('hidden');
+    else if (activeScreen === 'play') togglePause();
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && activeScreen === 'play') pauseGame();
+});
+
+window.addEventListener('resize', handleResize);
+window.addEventListener('orientationchange', handleResize);
+
+/* ========================================================================= */
+/* Main Loop — Starts IMMEDIATELY (Fixes Blank Screen Race Condition!)       */
+/* ========================================================================= */
+
+function mainLoop(timestamp: number): void {
+  if (!lastFrameTime) lastFrameTime = timestamp;
+  const dt = Math.min(0.05, Math.max(0.001, (timestamp - lastFrameTime) / 1000));
+  lastFrameTime = timestamp;
+  uiClock += dt;
+
+  renderSelectChibi(uiClock);
+
+  if (gameState && activeScreen === 'play') {
+    updateSimulation(gameState, dt, seenTips);
+    drainEvents();
+    updateHUD();
+    renderGameScene(ctx, gameState, {
+      hoverTarget,
+      draggingQueueId,
+      dragPos,
+      uiClock,
+      dpr: viewport.dpr,
+      reducedShake: settings.reducedShake,
+      seenTips,
+    });
+  }
+
+  requestAnimationFrame(mainLoop);
+}
+
+function boot(): void {
+  document.title = GAME_TITLE;
+  syncSettingsUI();
+  handleResize();
+  buildRoster();
+  buildLbFilters();
+  showScreen('intro');
+
+  const bootStart = performance.now();
+  // Start rendering loop immediately — NEVER block RAF on image loading!
+  lastFrameTime = bootStart;
+  requestAnimationFrame(mainLoop);
+
+  void preloadAllAssets((pct) => {
+    dom.introLoadFill.style.width = `${pct}%`;
+    dom.introLoadPct.textContent = `LOADING ${pct}%`;
+  }).then(() => {
+    assetsReady = true;
+    dom.introLoadFill.style.width = '100%';
+    dom.introLoadPct.textContent = 'READY!';
+    const delay = Math.max(320, 1050 - (performance.now() - bootStart));
+    window.setTimeout(() => {
+      dom.introLoader.classList.add('hidden');
+      dom.btnTapStart.classList.remove('hidden');
+    }, delay);
+  });
+}
+
+boot();

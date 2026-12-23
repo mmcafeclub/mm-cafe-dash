@@ -1,4 +1,9 @@
+node_modules/
+dist/
 assets/raw/
+public/assets/raw/
 assets/**/_preview.png
+public/assets/**/_preview.png
 __pycache__/
 .DS_Store
+*.log

@@ -1,0 +1,573 @@
+export type CharacterId = 'hanna' | 'iris' | 'wai';
+
+export type TableColor = 'crimson' | 'plum' | 'gold' | 'sage';
+
+export type DishCourse = 'main' | 'extra';
+export type SignatureFlair = 'pepper' | 'glaze' | 'garnish';
+
+export type DishId =
+  | 'omurice'
+  | 'pancakes'
+  | 'sando'
+  | 'curry'
+  | 'napolitan'
+  | 'burger'
+  | 'fries'
+  | 'hamburg'
+  | 'steak'
+  | 'parfait'
+  | 'shortcake'
+  | 'pudding'
+  | 'matcha'
+  | 'soda'
+  | 'bubbletea'
+  | 'latte'
+  | 'lemon_tea';
+
+export type GuestTypeId =
+  | 'casual'
+  | 'student'
+  | 'regular'
+  | 'office'
+  | 'couple'
+  | 'family'
+  | 'commuter'
+  | 'party'
+  | 'critic';
+
+export type OutfitStyle =
+  | 'suit_tie'
+  | 'office_blouse'
+  | 'summer_dress'
+  | 'evening_chic'
+  | 'school_uniform'
+  | 'casual_hoodie'
+  | 'smart_casual'
+  | 'kid_outfit';
+
+export type HairStyle =
+  | 'short_textured'
+  | 'side_part'
+  | 'long_wavy'
+  | 'sleek_bob'
+  | 'high_ponytail'
+  | 'half_up'
+  | 'top_bun'
+  | 'curly_crop'
+  | 'braid_side'
+  | 'spiky_fade';
+
+export interface CharacterConfig {
+  id: CharacterId;
+  name: string;
+  displayName: string;
+  roleTag: string;
+  accent: string;
+  accentLight: string;
+  accentDark: string;
+  heroArt: string;
+  heroArtPng: string;
+  bustArt: string;
+  bustArtPng: string;
+  pips: { speed: number; tips: number; service: number };
+  stats: {
+    speed: number;
+    orderTime: number;
+    busTime: number;
+    patience: number;
+    tip: number;
+    serveHearts: number;
+  };
+  special: {
+    id: 'rush' | 'sparkle' | 'hospitality';
+    icon: string;
+    name: string;
+    duration: number;
+  };
+  lines: {
+    select: string[];
+    welcome: string[];
+    order: string[];
+    serve: string[];
+    check: string[];
+    bus: string[];
+    special: string[];
+    walkout: string[];
+  };
+}
+
+export interface DishConfig {
+  id: DishId;
+  name: string;
+  cook: number;
+  price: number;
+  course: DishCourse;
+  signature?: SignatureFlair;
+  hot?: boolean;
+}
+
+export interface GuestTypeConfig {
+  id: GuestTypeId;
+  name: string;
+  size: [number, number];
+  patience: number;
+  menu: [number, number];
+  eat: [number, number];
+  tip: number;
+  reorder: number;
+  maxReorders: number;
+  hearts: number;
+  hasFavorite?: boolean;
+  prefersSignature?: boolean;
+  vip?: boolean;
+  wantsColorMatch?: boolean;
+  impatient?: boolean;
+}
+
+export interface GuestMember {
+  skinColor: string;
+  hairColor: string;
+  hairStyle: HairStyle;
+  outfit: OutfitStyle;
+  outfitPrimary: string;
+  outfitSecondary: string;
+  glasses: boolean;
+  accessory: 'none' | 'watch' | 'pin' | 'scarf' | 'bowtie' | 'earrings';
+  blinkOffset: number;
+}
+
+export interface GuestGroup {
+  id: number;
+  typeKey: GuestTypeId;
+  spec: GuestTypeConfig;
+  size: number;
+  members: GuestMember[];
+  colorTag: TableColor;
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  hearts: number;
+  maxHearts: number;
+  bobSeed: number;
+  favoriteId: DishId | null;
+}
+
+export interface LevelConfig {
+  id: number;
+  code: string;
+  title: string;
+  subtitle: string;
+  duration: number;
+  stars: [number, number, number, number, number];
+  activeTables: number[];
+  boothTableId?: number;
+  cooks: number;
+  allowReorders: boolean;
+  peakHours: number[];
+  pacing: Array<[number, number]>;
+  firstArrival: number;
+  maxQueue: number;
+  drainScale: number;
+  weights: Partial<Record<GuestTypeId, number>>;
+  mains: DishId[];
+  extras: DishId[];
+  featureIcon: DishId;
+  badge: string;
+  newHighlight: string;
+}
+
+export interface SafeInsets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface ChairPos {
+  x: number;
+  y: number;
+  facing: 'left' | 'right' | 'front' | 'back';
+}
+
+export interface TableConfig {
+  id: number;
+  seats: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color: TableColor;
+  isBooth?: boolean;
+  chairs: ChairPos[];
+  stand: { x: number; y: number };
+}
+
+export interface PassWindowLayout {
+  idx: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  stand: { x: number; y: number };
+}
+
+export interface VenueLayout {
+  stageW: number;
+  stageH: number;
+  floor: { x: number; y: number; w: number; h: number };
+  door: { x: number; y: number };
+  queueZone: { x: number; y: number; w: number; h: number };
+  queueSlots: Array<{ x: number; y: number }>;
+  kitchen: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    railY: number;
+    windows: [PassWindowLayout, PassWindowLayout];
+  };
+  dishDrop: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    stand: { x: number; y: number };
+  };
+  spawn: { x: number; y: number };
+  tables: TableConfig[];
+  hasBooth: boolean;
+  backdropImage?: string;
+}
+
+export type TableStateKind =
+  | 'empty'
+  | 'walking_in'
+  | 'browsing'
+  | 'ready_order'
+  | 'waiting_food'
+  | 'eating'
+  | 'ready_reorder'
+  | 'ready_check'
+  | 'dirty';
+
+export interface TableState extends TableConfig {
+  state: TableStateKind;
+  group: GuestGroup | null;
+  orderItemId: DishId | null;
+  isReorderOrder: boolean;
+  reordersDone: number;
+  menuTimer: number;
+  eatTimer: number;
+  eatDuration: number;
+  hearts: number;
+  maxHearts: number;
+  pulseTimer: number;
+  squashTimer: number;
+  billAmount: number;
+  colorMatched: boolean;
+  flairTipMult: number;
+  flairQuality: 'none' | 'good' | 'great' | 'perfect';
+}
+
+export interface HandItem {
+  kind: 'food' | 'dirty';
+  itemId: DishId | 'dirty';
+  tableId: number;
+  isReorder?: boolean;
+  orphaned?: boolean;
+}
+
+export type ActionType =
+  | 'take_order'
+  | 'pickup_food'
+  | 'serve_food'
+  | 'collect_check'
+  | 'bus_table'
+  | 'drop_dishes';
+
+export interface ActionItem {
+  type: ActionType;
+  targetId: number | string;
+  x: number;
+  y: number;
+}
+
+export interface CookingOrder {
+  id: number;
+  itemId: DishId;
+  tableId: number;
+  isReorder: boolean;
+  cookTimer: number;
+  cookDuration: number;
+}
+
+export interface ReadyDish {
+  id: number;
+  itemId: DishId;
+  tableId: number;
+  isReorder: boolean;
+}
+
+export interface PassWindowState {
+  idx: number;
+  state: 'empty' | 'ready';
+  dish: ReadyDish | null;
+  pulse: number;
+  slideIn: number;
+}
+
+export interface FlyingTicket {
+  sx: number;
+  sy: number;
+  tx: number;
+  ty: number;
+  t: number;
+  dur: number;
+  payload: { tableId: number; itemId: DishId; isReorder: boolean };
+}
+
+export interface FlyingCoin {
+  sx: number;
+  sy: number;
+  tx: number;
+  ty: number;
+  t: number;
+  dur: number;
+}
+
+export interface WalkingGuest {
+  kind: 'to_seat' | 'to_exit';
+  tableId?: number;
+  group: GuestGroup;
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  phase: number;
+}
+
+export interface FloatingText {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  size: number;
+  life: number;
+  maxLife: number;
+  vy: number;
+  isStamp?: boolean;
+}
+
+export interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  kind: 'sparkle' | 'heart' | 'star' | 'dust' | 'pepper' | 'glaze' | 'steam';
+  life: number;
+  maxLife: number;
+}
+
+export interface ConfettiPiece {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rot: number;
+  vrot: number;
+  w: number;
+  h: number;
+  color: string;
+  life: number;
+}
+
+export interface TablesidePromptState {
+  tableId: number;
+  dishId: DishId;
+  flairType: SignatureFlair;
+  taps: number;
+  targetTaps: number;
+  timeLeft: number;
+  duration: number;
+  x: number;
+  y: number;
+  tapFlash: number;
+}
+
+export type GamePhase = 'countdown' | 'playing' | 'closing' | 'paused' | 'ended';
+
+export interface SimEvent {
+  type:
+    | 'click'
+    | 'arrival'
+    | 'seat'
+    | 'color_match'
+    | 'perfect_host'
+    | 'order'
+    | 'ready'
+    | 'pickup'
+    | 'serve'
+    | 'double_serve'
+    | 'reorder'
+    | 'coin'
+    | 'bus'
+    | 'dump'
+    | 'angry'
+    | 'star_pop'
+    | 'special'
+    | 'fever_start'
+    | 'peak_hour'
+    | 'combo_step'
+    | 'tableside_open'
+    | 'tableside_tap'
+    | 'tableside_done'
+    | 'closing'
+    | 'countdown'
+    | 'banner'
+    | 'stage_end'
+    | 'shake'
+    | 'hitstop';
+  value?: number;
+  text?: string;
+  flag?: boolean;
+  level?: number;
+  x?: number;
+  y?: number;
+}
+
+export interface SeenTips {
+  seat: boolean;
+  order: boolean;
+  pickup: boolean;
+  serve: boolean;
+  check: boolean;
+  clear: boolean;
+  drop: boolean;
+}
+
+export interface GameState {
+  phase: GamePhase;
+  prevPhase?: GamePhase;
+  countdown: number;
+  lastCountNum: number;
+  elapsed: number;
+  timeLeft: number;
+  closingLeft: number;
+  score: number;
+  displayScore: number;
+  tipScore: number;
+  starsReached: number;
+  servedGuests: number;
+  reordersServed: number;
+  walkouts: number;
+  reputation: number;
+
+  // Arcade Combo & Streaks
+  comboCount: number;
+  maxCombo: number;
+  comboTimer: number;
+  comboDuration: number;
+  comboTier: number;
+  lastServeTime: number;
+  serveStreak: number;
+  colorMatchStreak: number;
+  colorMatches: number;
+
+  // Fever & Peak Hour
+  feverCharge: number;
+  feverTimer: number;
+  feverDuration: number;
+  feverCount: number;
+  peakHoursTriggered: number;
+  peakHourTimer: number;
+
+  // Tableside Finishing (Signature Mechanic)
+  tablesidePrompt: TablesidePromptState | null;
+  tablesidePerfects: number;
+  tablesideCount: number;
+
+  // Character Super
+  specialCharge: number;
+  specialTimer: number;
+
+  // Juice timers
+  shakeTimer: number;
+  shakeMag: number;
+  hitFlashTimer: number;
+  hitStopTimer: number;
+
+  // Flow state
+  spawnTimer: number;
+  selectedQueueId: number | null;
+  scoreSubmitted: boolean;
+  finalStars: number;
+  character: CharacterConfig;
+  level: LevelConfig;
+  layout: VenueLayout;
+  qaMode: boolean;
+
+  waitress: {
+    x: number;
+    y: number;
+    anim: string;
+    flipX: boolean;
+    dir: string;
+    moving: boolean;
+    walkPhase: number;
+    poseTimer: number;
+    poseAnim: string | null;
+    speech: { text: string; timer: number } | null;
+    hands: HandItem[];
+    actionQueue: ActionItem[];
+    currentAction: ActionItem | null;
+    taskTimer: number;
+    taskDuration: number;
+    dustTimer: number;
+  };
+
+  queue: GuestGroup[];
+  walkingGuests: WalkingGuest[];
+  flyingTickets: FlyingTicket[];
+  flyingCoins: FlyingCoin[];
+
+  // Realistic 2-Window Kitchen Pass
+  kitchenQueue: Array<{ tableId: number; itemId: DishId; isReorder: boolean }>;
+  cookingOrders: CookingOrder[];
+  passWindows: [PassWindowState, PassWindowState];
+  readyOverflow: ReadyDish[];
+
+  tables: TableState[];
+  floatingTexts: FloatingText[];
+  particles: Particle[];
+  confetti: ConfettiPiece[];
+  events: SimEvent[];
+}
+
+export interface ProgressData {
+  version: number;
+  stars: Record<string, number>;
+  bestScores: Record<string, number>;
+}
+
+export interface LeaderboardEntry {
+  id: string;
+  name: string;
+  levelId: number;
+  characterId: CharacterId;
+  score: number;
+  stars: number;
+  served: number;
+  maxCombo: number;
+  createdAt: string;
+  checksum?: string;
+}
+
+export interface GameSettings {
+  masterMuted: boolean;
+  sfxMuted: boolean;
+  bgmMuted: boolean;
+  reducedShake: boolean;
+}
