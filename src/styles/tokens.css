@@ -171,6 +171,29 @@ button, input {
   color: rgba(244, 231, 214, 0.78);
 }
 
+.pg-exit-btn {
+  margin-top: 22px;
+  width: 100%;
+  height: 48px;
+  padding: 0 20px;
+  border-radius: 999px;
+  border: 2.5px solid rgba(244, 231, 214, 0.35);
+  background: rgba(251, 244, 234, 0.08);
+  color: var(--mm-paper);
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+.pg-exit-btn:active {
+  background: rgba(251, 244, 234, 0.18);
+  transform: translateY(2px);
+}
+
+body:not(.embed-mode) .embed-only {
+  display: none !important;
+}
+
 /* Shared Arcade Buttons (large touch targets, press feedback, zero hover-dependency) */
 .arcade-circle-btn {
   width: 54px;
@@ -213,6 +236,12 @@ button, input {
 .arcade-pill-btn:active {
   transform: translateY(3px);
   box-shadow: 0 1px 0 var(--mm-ink);
+}
+
+.arcade-exit-pill {
+  background: rgba(28, 23, 25, 0.9);
+  color: var(--mm-paper);
+  border-color: var(--mm-gold);
 }
 
 .arcade-cta-btn {
@@ -278,12 +307,23 @@ button, input {
   box-shadow: 0 2px 0 var(--mm-ink);
 }
 
+.arcade-exit-btn {
+  background: #2C2124;
+  color: var(--mm-paper);
+  border-color: var(--mm-ink);
+}
+
 @media (hover: hover) {
   .arcade-circle-btn:hover,
   .arcade-pill-btn:hover,
   .arcade-sec-btn:hover {
     background: #FFF3D4;
     transform: translateY(-2px);
+  }
+  .arcade-exit-pill:hover,
+  .arcade-exit-btn:hover {
+    background: #3F2F33;
+    color: var(--mm-gold-bright);
   }
   .arcade-cta-btn:hover {
     filter: brightness(1.06);

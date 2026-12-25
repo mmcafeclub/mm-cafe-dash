@@ -73,6 +73,13 @@
   to { transform: translateX(48px); }
 }
 
+.intro-exit-btn {
+  position: absolute;
+  top: calc(36px + var(--safe-top));
+  left: calc(28px + var(--safe-left));
+  z-index: 12;
+}
+
 .intro-mute-btn {
   position: absolute;
   top: calc(36px + var(--safe-top));

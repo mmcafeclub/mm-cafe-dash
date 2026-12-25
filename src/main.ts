@@ -66,6 +66,18 @@ const params = new URLSearchParams(window.location.search);
 const QA_MODE = params.get('qa') === '1';
 const UNLOCK_ALL = QA_MODE || params.get('unlockAll') === '1';
 const DIRECT_LEVEL = params.get('level') ? Number(params.get('level')) : null;
+const EMBED_MODE = params.get('embed') === '1';
+
+function postToParent(type: string, payload?: Record<string, unknown>): void {
+  if (!EMBED_MODE) return;
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(payload ? { type, payload } : { type }, '*');
+    }
+  } catch {
+    // Ignore cross-origin frame restrictions
+  }
+}
 
 const WALK_SHOWCASE = [
   { anim: 'walk_s', flipX: false },
@@ -838,6 +850,13 @@ function openResults(cleared: boolean, stars: number): void {
   const ch = gameState.character;
   const lv = gameState.level;
   const { isNewRecord } = saveLevelResult(lv.id, stars, gameState.score);
+  postToParent('mm-dash:shift-complete', {
+    levelId: lv.id,
+    characterId: ch.id,
+    score: gameState.score,
+    stars,
+    cleared,
+  });
 
   dom.resultsRibbon.textContent = cleared
     ? stars === 5
@@ -1065,9 +1084,47 @@ dom.btnTapStart.addEventListener('click', () => {
 });
 
 dom.screenIntro.addEventListener('click', (ev) => {
-  if (ev.target === dom.btnIntroMute || ev.target === dom.btnTapStart) return;
+  const target = ev.target as HTMLElement | null;
+  if (
+    target === dom.btnIntroMute ||
+    target === dom.btnTapStart ||
+    target?.closest('[data-exit-lounge]')
+  ) {
+    return;
+  }
   if (assetsReady && !dom.btnTapStart.classList.contains('hidden')) {
     dom.btnTapStart.click();
+  }
+});
+
+function exitToLounge(): void {
+  sound.stopBgm();
+  if (gameState && (gameState.phase === 'playing' || gameState.phase === 'closing' || gameState.phase === 'countdown')) {
+    pauseGame();
+  }
+  try {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+  } catch {
+    // Ignore fullscreen exit errors
+  }
+  postToParent('mm-dash:exit');
+}
+
+document.querySelectorAll<HTMLElement>('[data-exit-lounge]').forEach((btn) => {
+  btn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    sound.click();
+    exitToLounge();
+  });
+});
+
+window.addEventListener('message', (ev) => {
+  const data = ev.data as { type?: string } | null;
+  if (!data || typeof data !== 'object') return;
+  if (data.type === 'mm-dash:pause' && activeScreen === 'play') {
+    pauseGame();
   }
 });
 
@@ -1225,11 +1282,15 @@ function mainLoop(timestamp: number): void {
 
 function boot(): void {
   document.title = GAME_TITLE;
+  if (EMBED_MODE) {
+    document.body.classList.add('embed-mode');
+  }
   syncSettingsUI();
   handleResize();
   buildRoster();
   buildLbFilters();
   showScreen('intro');
+  postToParent('mm-dash:ready');
 
   const bootStart = performance.now();
   // Start rendering loop immediately — NEVER block RAF on image loading!

@@ -27,6 +27,7 @@
         <div class="pg-brand">M.M. <span>café</span></div>
         <h2 class="pg-title">Please rotate your device to landscape</h2>
         <p class="pg-sub">Built for wide 16:9 &amp; 16:10 phone and tablet play.</p>
+        <button type="button" class="pg-exit-btn embed-only" data-exit-lounge>← Back to M.M. Lounge</button>
       </div>
     </div>
 
@@ -44,6 +45,7 @@
         <div class="intro-checker intro-checker-top"></div>
         <div class="intro-checker intro-checker-bottom"></div>
 
+        <button type="button" class="arcade-pill-btn intro-exit-btn embed-only" data-exit-lounge aria-label="Back to M.M. Lounge">← LOUNGE</button>
         <button id="btn-intro-mute" type="button" class="arcade-circle-btn intro-mute-btn" aria-label="Mute Audio">🔊</button>
 
         <div class="intro-triptych" aria-hidden="true">
@@ -94,6 +96,7 @@
           </div>
 
           <div class="topbar-icons">
+            <button type="button" class="arcade-pill-btn embed-only" data-exit-lounge aria-label="Back to M.M. Lounge">← LOUNGE</button>
             <button id="btn-sel-lb" type="button" class="arcade-circle-btn" title="Top 10" aria-label="Top 10 Leaderboard">🏆</button>
             <button id="btn-sel-mute" type="button" class="arcade-circle-btn" title="Mute" aria-label="Toggle Mute">🔊</button>
           </div>
@@ -141,7 +144,10 @@
       <!-- =============================================================== -->
       <section id="screen-stages" class="screen screen-stages hidden" aria-label="Select Stage">
         <header class="stages-topbar">
-          <button id="btn-back-staff" type="button" class="arcade-pill-btn">◀ STAFF</button>
+          <div class="stages-left-group">
+            <button id="btn-back-staff" type="button" class="arcade-pill-btn">◀ STAFF</button>
+            <button type="button" class="arcade-pill-btn arcade-exit-pill embed-only" data-exit-lounge aria-label="Back to M.M. Lounge">✕ LOUNGE</button>
+          </div>
           <div class="stages-title-wrap">
             <img id="stages-bust" src="assets/keyart/hanna_bust.webp" alt="" class="mini-bust" />
             <h2 class="stages-title">SELECT STAGE</h2>
@@ -299,8 +305,11 @@
           <div class="pause-btn-col">
             <button id="btn-resume" type="button" class="arcade-cta-btn"><span>RESUME ▶</span></button>
             <button id="btn-pause-retry" type="button" class="arcade-sec-btn">↻ RESTART SHIFT</button>
-            <button id="btn-pause-stages" type="button" class="arcade-sec-btn">STAGES</button>
-            <button id="btn-pause-staff" type="button" class="arcade-sec-btn">STAFF</button>
+            <div class="pause-sub-row">
+              <button id="btn-pause-stages" type="button" class="arcade-sec-btn">STAGES</button>
+              <button id="btn-pause-staff" type="button" class="arcade-sec-btn">STAFF</button>
+            </div>
+            <button type="button" class="arcade-sec-btn arcade-exit-btn embed-only" data-exit-lounge>← EXIT TO LOUNGE</button>
           </div>
         </div>
       </div>
@@ -355,6 +364,7 @@
                 <button id="btn-next-stage" type="button" class="arcade-cta-btn arcade-cta-next"><span>NEXT LEVEL ▶</span></button>
                 <button id="btn-res-retry" type="button" class="arcade-sec-btn">↻ RETRY</button>
                 <button id="btn-res-stages" type="button" class="arcade-sec-btn">STAGES</button>
+                <button type="button" class="arcade-sec-btn arcade-exit-btn embed-only" data-exit-lounge>LOUNGE</button>
               </div>
             </div>
           </div>

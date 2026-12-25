@@ -380,6 +380,12 @@
   justify-content: space-between;
 }
 
+.stages-left-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .stages-title-wrap {
   display: flex;
   align-items: center;
