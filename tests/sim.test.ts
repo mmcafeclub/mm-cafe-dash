@@ -169,6 +169,7 @@ import {
   simulateActionPlan,
   spawnConfetti,
   spawnParticles,
+  triggerSuper,
   undoLastAction,
 } from '../src/sim/actions.ts';
 import { buildContextualCoachingTip } from '../src/sim/coaching.ts';
@@ -443,3 +444,206 @@ describe('Build A Regression Suite — Trustworthy Service', () => {
     expect(buildContextualCoachingTip(state)).toMatch(/two dirty plates/i);
   });
 });
+
+import {
+  clearAdditiveSheets,
+  registerAdditiveSheet,
+  resolveCharacterAnimation,
+} from '../src/render/assets.ts';
+import { computeCheckPayout } from '../src/sim/scoring.ts';
+import {
+  tapTableAccent,
+  triggerSignatureFinish,
+  updateTableFlourishesAndAccent,
+} from '../src/sim/tableside.ts';
+
+describe("Build B Suite — On-Table Accent, Pair Finish, Character Rewards & Additive Atlas", () => {
+  it('spawns non-blocking on-table accent at 1.0x speed, awards flat bonus on sweet-spot tap, and expires cleanly', () => {
+    const state = createGameState(1, 'hanna', 1280, undefined, false, 'accent');
+    state.phase = 'playing';
+    state.score = 500;
+    const tbl = state.tables[0];
+    tbl.state = 'eating';
+    tbl.orderItemId = 'omurice';
+    tbl.eatDuration = 5;
+    tbl.eatTimer = 5;
+    tbl.group = makeGuest(1, tbl.color);
+    tbl.hearts = 2.0;
+
+    triggerSignatureFinish(state, tbl, 'omurice', 'glaze');
+    expect(state.tablesidePrompt).toBeNull();
+    expect(state.tableAccent).not.toBeNull();
+    expect(state.tableFlourishes).toHaveLength(1);
+    expect(state.shiftMetrics.controlInterruptions).toBe(0);
+
+    // Simulation runs at full 1.0x speed while accent is open (no bullet-time slow-mo!)
+    const prevService = state.serviceElapsed;
+    updateSimulation(state, 0.05);
+    expect(state.serviceElapsed - prevService).toBeCloseTo(0.05, 5);
+
+    // Grace window rejects immediate accidental tap
+    state.tableAccent!.elapsed = 0.02;
+    expect(tapTableAccent(state)).toBe(false);
+
+    // Sweet-spot hit awards flat 110 pts (crossing 600 -> live star_pop 1!)
+    state.tableAccent!.elapsed = state.tableAccent!.duration * 0.6;
+    expect(tapTableAccent(state)).toBe(true);
+    expect(state.tableAccent).toBeNull();
+    expect(state.score).toBe(500 + RULES.score.accentPerfect);
+    expect(state.starsReached).toBe(1);
+    expect(tbl.flairTipMult).toBe(1.55);
+    expect(tbl.hearts).toBeCloseTo(4.5, 5);
+    expect(state.events.some((e) => e.type === 'star_pop' && e.level === 1)).toBe(true);
+
+    // Expiry never penalizes score or reputation
+    const prevScore = state.score;
+    const prevRep = state.reputation;
+    triggerSignatureFinish(state, tbl, 'omurice', 'glaze');
+    updateTableFlourishesAndAccent(state, RULES.accentDuration + 0.1);
+    expect(state.tableAccent).toBeNull();
+    expect(state.score).toBe(prevScore);
+    expect(state.reputation).toBe(prevRep);
+  });
+
+  it('merges a rapid double signature serve into ONE paired accent boosting both tables', () => {
+    const state = createGameState(3, 'hanna', 1280, undefined, false, 'accent');
+    state.phase = 'playing';
+    const t1 = state.tables[0];
+    const t2 = state.tables[1];
+    t1.state = 'eating';
+    t1.orderItemId = 'omurice';
+    t1.group = makeGuest(1, t1.color);
+    t1.hearts = 2.0;
+
+    t2.state = 'waiting_food';
+    t2.orderItemId = 'napolitan';
+    t2.group = makeGuest(2, t2.color);
+    t2.hearts = 2.0;
+    state.waitress.hands = [{ kind: 'food', itemId: 'napolitan', tableId: t2.id }];
+
+    // Serve #1 sees second signature dish in hand -> flourish only, defers playable accent!
+    triggerSignatureFinish(state, t1, 'omurice', 'glaze');
+    expect(state.tableAccent).toBeNull();
+    expect(state.pendingPairAccentTableIds).toEqual([t1.id]);
+
+    // Serve #2 now completes -> opens ONE paired accent linked to t1!
+    t2.state = 'eating';
+    state.waitress.hands = [];
+    triggerSignatureFinish(state, t2, 'napolitan', 'pepper');
+    expect(state.tableAccent).not.toBeNull();
+    expect(state.tableAccent!.linkedTableIds).toEqual([t1.id]);
+    expect(state.shiftMetrics.pairAccentsOffered).toBe(1);
+
+    state.tableAccent!.elapsed = state.tableAccent!.duration * 0.6;
+    expect(tapTableAccent(state)).toBe(true);
+    expect(t1.flairTipMult).toBe(1.55);
+    expect(t2.flairTipMult).toBe(1.55);
+    expect(t1.hearts).toBeCloseTo(4.0, 5);
+    expect(t2.hearts).toBeCloseTo(4.0, 5);
+    expect(state.score).toBe(RULES.score.accentPairPerfect);
+  });
+
+  it('keeps classic 6-tap mode fully functional via chefsTouchMode switch', () => {
+    const state = createGameState(1, 'wai', 1280, undefined, false, 'classic');
+    state.phase = 'playing';
+    const tbl = state.tables[0];
+    tbl.group = makeGuest(1, tbl.color);
+
+    triggerSignatureFinish(state, tbl, 'omurice', 'glaze');
+    expect(state.tablesidePrompt).not.toBeNull();
+    expect(state.tableAccent).toBeNull();
+    expect(state.shiftMetrics.controlInterruptions).toBe(1);
+    for (let i = 0; i < 6; i++) tapTablesidePrompt(state);
+    expect(state.tablesidePrompt).toBeNull();
+    expect(state.score).toBe(RULES.score.tablesidePerfect);
+  });
+
+  it('allows normal kitchen/table service taps while an on-table accent is open', () => {
+    const state = createGameState(1, 'hanna', 1280, undefined, false, 'accent');
+    state.phase = 'playing';
+    const t1 = state.tables[0];
+    const t2 = state.tables[1];
+    t1.state = 'eating';
+    t1.orderItemId = 'omurice';
+    t1.group = makeGuest(1, t1.color);
+    t2.state = 'ready_order';
+    t2.group = makeGuest(2, t2.color);
+    placeFinishedDish(state, { id: 801, itemId: 'pancakes', tableId: 4, isReorder: false });
+
+    triggerSignatureFinish(state, t1, 'omurice', 'glaze');
+    expect(state.tableAccent).not.toBeNull();
+    // Normal floor taps still queue immediately!
+    expect(handlePassWindowTap(state, 0)).toBe(true);
+    expect(handleTableTap(state, t2)).toBe(true);
+    expect(state.waitress.actionQueue).toHaveLength(2);
+  });
+
+  it('computes exact Iris Starlight Charm tip bonus and Wai 5-heart care bonus', () => {
+    const iris = createGameState(5, 'iris', 1280);
+    const tIris = iris.tables[0];
+    tIris.group = makeGuest(1, tIris.color);
+    tIris.billAmount = 200;
+    tIris.hearts = 5;
+    const baseIris = computeCheckPayout(iris, tIris);
+    iris.specialTimer = 5;
+    const charmedIris = computeCheckPayout(iris, tIris);
+    expect(charmedIris.charmExtraTip).toBeGreaterThan(0);
+    expect(charmedIris.totalTip).toBe(baseIris.baseTip + charmedIris.charmExtraTip);
+    expect(charmedIris.totalTip).toBeGreaterThan(baseIris.totalTip);
+
+    const wai = createGameState(5, 'wai', 1280);
+    const tWai = wai.tables[0];
+    tWai.group = makeGuest(2, tWai.color);
+    tWai.billAmount = 200;
+    tWai.hearts = 4.8;
+    const cleanWai = computeCheckPayout(wai, tWai);
+    expect(cleanWai.waiCareBonus).toBe(Math.round(200 * RULES.waiCareBonusRateClean));
+    wai.walkouts = 1;
+    const afterWalkoutWai = computeCheckPayout(wai, tWai);
+    expect(afterWalkoutWai.waiCareBonus).toBe(Math.round(200 * RULES.waiCareBonusRateNormal));
+  });
+
+  it('tracks Wai Warm Hospitality rescues and exact hearts restored', () => {
+    const state = createGameState(3, 'wai', 1280);
+    state.phase = 'playing';
+    state.specialCharge = 100;
+    const t1 = state.tables[0];
+    const t2 = state.tables[1];
+    t1.group = makeGuest(1, t1.color);
+    t1.hearts = 1.5; // crisis rescue
+    t2.group = makeGuest(2, t2.color);
+    t2.hearts = 4.0; // gentle top-up
+
+    expect(state.shiftMetrics.waiRescues).toBe(0);
+    expect(triggerSuper(state)).toBe(true);
+    expect(t1.hearts).toBe(5);
+    expect(t2.hearts).toBe(5);
+    expect(state.shiftMetrics.waiRescues).toBe(1);
+    expect(state.shiftMetrics.waiHeartsRestored).toBeCloseTo(4.5, 5);
+  });
+
+  it('resolves additive atlas sheets first and falls back cleanly to base 25-cell frames', () => {
+    clearAdditiveSheets();
+    const fallback = resolveCharacterAnimation('hanna', 'serve_contact');
+    expect(fallback?.source).toBe('fallback');
+    expect(fallback?.resolvedAnimName).toBe('reach');
+
+    const fakeImg = {} as HTMLImageElement;
+    registerAdditiveSheet(
+      'hanna',
+      {
+        id: 'test_handoff',
+        image: 'assets/atlas/test.webp',
+        cols: 4,
+        cell: { w: 208, h: 240, footX: 104, footY: 236 },
+        anims: { serve_contact: [0, 1, 2] },
+      },
+      fakeImg,
+    );
+    const overridden = resolveCharacterAnimation('hanna', 'serve_contact');
+    expect(overridden?.source).toBe('additive');
+    expect(overridden?.frames).toEqual([0, 1, 2]);
+    clearAdditiveSheets();
+  });
+});
+

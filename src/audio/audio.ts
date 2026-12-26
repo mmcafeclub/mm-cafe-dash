@@ -285,6 +285,23 @@ class ArcadeAudio {
     }
   }
 
+  accentOpen(): void {
+    this.tone(1046.5, 0.08, 'sine', 0.055, 0, 1174.66);
+    this.tone(1567.98, 0.14, 'triangle', 0.045, 0.05);
+  }
+
+  waiRescue(): void {
+    [349.23, 440.0, 523.25, 659.25, 880.0].forEach((n, i) => {
+      this.tone(n, 0.34, 'sine', 0.068, i * 0.045);
+    });
+  }
+
+  irisCharmTip(): void {
+    [987.77, 1174.66, 1567.98, 1975.53].forEach((n, i) => {
+      this.tone(n, 0.18, 'triangle', 0.062, i * 0.04);
+    });
+  }
+
   reorder(): void {
     this.tone(784, 0.08, 'sine', 0.06, 0);
     this.tone(1046.5, 0.14, 'triangle', 0.06, 0.07);

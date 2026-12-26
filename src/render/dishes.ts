@@ -563,6 +563,7 @@ export function drawHeldTray(
   cy: number,
   scale = 1,
   bob = 0,
+  hideIndex = -1,
 ): void {
   if (!hands.length) return;
   ctx.save();
@@ -589,6 +590,7 @@ export function drawHeldTray(
   ctx.fill();
 
   hands.forEach((h, idx) => {
+    if (idx === hideIndex) return;
     const ox = hands.length === 2 ? (idx === 0 ? -13 : 13) : 0;
     const oy = idx === 1 ? -4 : -2;
     drawDishIcon(ctx, h.kind === 'dirty' ? 'dirty' : h.itemId, ox, oy, 0.68, h.kind === 'food');

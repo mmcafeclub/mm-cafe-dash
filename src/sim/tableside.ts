@@ -1,20 +1,300 @@
 /**
  * Western Bistro Signature Mechanic: Tableside Finishing ("CHEF'S TOUCH")
  *
- * When serving a Signature ★ dish (e.g., Demi-Glace Omurice, Bistro Napolitan,
- * Sizzling Hamburg, Ribeye Steak Frites, Berry House Parfait, Artisan Café Latte),
- * a crisp 2.4s 6-tap flourish opens over the table while the shift slows to 0.25x:
- *   - 6 taps: PERFECT ("BON APPÉTIT!") -> 1.6x tip, full hearts, +25% Fever, +120 flat pts
- *   - 3-5 taps: GREAT -> 1.3x tip, +2 hearts, +65 flat pts
- *   - 1-2 taps: GOOD -> 1.1x tip, +1 heart, +25 flat pts
- *   - 0 taps: clean close with 1.0x (never punishes players who ignore it)
+ * Supports two modes (switchable for A/B comparison & player preference):
+ *   - 'accent' (default): Automatic on-table garnish flourish + ONE optional
+ *     non-blocking timing tap ring right on the table. Rapid double signature
+ *     serves collapse to ONE paired ring for both tables. Zero global slowdown,
+ *     zero full-screen takeover, and zero punishment for ignoring it.
+ *   - 'classic': Legacy 2.4s 6-tap modal prompt with 0.25x bullet-time.
  */
 
-import { RULES } from '../core/config.ts';
+import { MENU, RULES } from '../core/config.ts';
 import type { DishId, GameState, SignatureFlair, TableState } from '../core/types.ts';
 import { awardScore } from './actions.ts';
 import { addFeverCharge } from './combo.ts';
-import { cosmeticRange } from './rng.ts';
+import { cosmeticRand, cosmeticRange } from './rng.ts';
+import { nextUid } from './state.ts';
+
+const FLAIR_COLOR_MAP: Record<SignatureFlair, string> = {
+  pepper: '#3A2E28',
+  glaze: '#8E1B22',
+  garnish: '#E3B04B',
+};
+
+function spawnFlairParticles(
+  state: GameState,
+  x: number,
+  y: number,
+  flairType: SignatureFlair,
+  count: number,
+  burst = false,
+): void {
+  const kind = flairType === 'pepper' ? 'pepper' : flairType === 'glaze' ? 'glaze' : 'star';
+  for (let i = 0; i < count; i++) {
+    const a = cosmeticRange(0, Math.PI * 2);
+    state.particles.push({
+      x: x + cosmeticRange(burst ? -8 : -22, burst ? 8 : 22),
+      y: y - (burst ? 20 : 12) + cosmeticRange(-10, 8),
+      vx: burst ? Math.cos(a) * cosmeticRange(55, 130) : cosmeticRange(-52, 52),
+      vy: burst ? Math.sin(a) * cosmeticRange(55, 130) - 24 : cosmeticRange(-95, -35),
+      size: flairType === 'pepper' ? cosmeticRange(3.2, 5.2) : cosmeticRange(5, 8.5),
+      color: i % 2 === 0 ? FLAIR_COLOR_MAP[flairType] : '#E3B04B',
+      kind,
+      life: burst ? 0.68 : 0.52,
+      maxLife: burst ? 0.68 : 0.52,
+    });
+  }
+}
+
+function hasOtherSignatureDeliveryPending(state: GameState, excludeTableId: number): boolean {
+  const hasSecondSigInHand = state.waitress.hands.some(
+    (h) =>
+      h.kind === 'food' &&
+      !h.orphaned &&
+      Boolean(MENU[h.itemId as DishId]?.signature) &&
+      state.tables.some((t) => t.id !== excludeTableId && t.state === 'waiting_food' && t.orderItemId === h.itemId),
+  );
+  if (hasSecondSigInHand) return true;
+  return state.waitress.actionQueue.some((a) => {
+    if (a.type !== 'serve_food' || typeof a.targetId !== 'number' || a.targetId === excludeTableId) {
+      return false;
+    }
+    const targetTbl = state.tables.find((t) => t.id === a.targetId);
+    return Boolean(targetTbl?.orderItemId && MENU[targetTbl.orderItemId]?.signature);
+  });
+}
+
+function createTableAccent(
+  state: GameState,
+  tbl: TableState,
+  dishId: DishId,
+  flairType: SignatureFlair,
+  linkedTableIds: number[],
+): void {
+  state.tableAccent = {
+    id: nextUid(),
+    tableId: tbl.id,
+    linkedTableIds,
+    dishId,
+    flairType,
+    x: tbl.x,
+    y: tbl.y - 6,
+    elapsed: 0,
+    duration: RULES.accentDuration,
+    sweetStart: RULES.accentSweetStart,
+    sweetEnd: RULES.accentSweetEnd,
+  };
+  state.shiftMetrics.accentPromptsOffered += 1;
+  if (linkedTableIds.length > 0) {
+    state.shiftMetrics.pairAccentsOffered += 1;
+  }
+  state.events.push({ type: 'accent_open', text: flairType, x: tbl.x, y: tbl.y });
+}
+
+export function triggerSignatureFinish(
+  state: GameState,
+  tbl: TableState,
+  dishId: DishId,
+  flairType: SignatureFlair,
+): void {
+  state.shiftMetrics.signatureServesTotal += 1;
+  if (state.chefsTouchMode === 'classic') {
+    openTablesidePrompt(state, tbl, dishId, flairType);
+    return;
+  }
+
+  // Always show the automatic finishing motion visually on the table.
+  state.tableFlourishes.push({
+    id: nextUid(),
+    tableId: tbl.id,
+    dishId,
+    flairType,
+    x: tbl.x,
+    y: tbl.y - 3,
+    elapsed: 0,
+    duration: 1.25,
+    accented: false,
+  });
+  spawnFlairParticles(state, tbl.x, tbl.y, flairType, 5, false);
+
+  // If a second signature dish is already in hand or queued, let Serve #1 resolve visually
+  // and save the single playable accent ring for Serve #2 (paired bonus!).
+  if (hasOtherSignatureDeliveryPending(state, tbl.id) && state.pendingPairAccentTableIds.length === 0) {
+    state.pendingPairAccentTableIds.push(tbl.id);
+    state.pendingPairAccentAt = state.serviceElapsed;
+    return;
+  }
+
+  const linkedSet = new Set<number>();
+  if (state.pendingPairAccentTableIds.length > 0) {
+    if (state.serviceElapsed - state.pendingPairAccentAt <= RULES.doubleServeWindow) {
+      for (const id of state.pendingPairAccentTableIds) {
+        if (id === tbl.id) continue;
+        const t = state.tables.find((x) => x.id === id);
+        if (t && t.state === 'eating') linkedSet.add(id);
+      }
+    }
+    state.pendingPairAccentTableIds = [];
+  }
+
+  // Never open two accent rings simultaneously: fold any active accent into this one.
+  if (state.tableAccent) {
+    const prev = state.tableAccent;
+    for (const id of [prev.tableId, ...prev.linkedTableIds]) {
+      if (id === tbl.id) continue;
+      const t = state.tables.find((x) => x.id === id);
+      if (t && t.state === 'eating') linkedSet.add(id);
+    }
+  }
+
+  const linkedTableIds = Array.from(linkedSet);
+  // If player just tapped an accent on Serve #1 of a rapid pair, let Serve #2 stay visual-only.
+  if (
+    linkedTableIds.length === 0 &&
+    state.serveStreak >= 2 &&
+    state.serviceElapsed - state.lastAccentPlayedAt <= RULES.accentPairCooldown
+  ) {
+    return;
+  }
+
+  createTableAccent(state, tbl, dishId, flairType, linkedTableIds);
+}
+
+export function tapTableAccent(state: GameState): boolean {
+  const accent = state.tableAccent;
+  if (!accent || state.phase === 'paused' || state.phase === 'ended') return false;
+  if (accent.elapsed < RULES.accentGraceIn) return false;
+
+  const u = accent.elapsed / Math.max(0.01, accent.duration);
+  const isPerfect = u >= accent.sweetStart && u <= accent.sweetEnd;
+
+  const primaryTbl = state.tables.find((t) => t.id === accent.tableId);
+  const affectedTables: TableState[] = [];
+  if (primaryTbl && primaryTbl.state === 'eating') affectedTables.push(primaryTbl);
+  for (const id of accent.linkedTableIds) {
+    const t = state.tables.find((x) => x.id === id);
+    if (t && t.state === 'eating' && t.id !== accent.tableId) affectedTables.push(t);
+  }
+
+  const flairType = accent.flairType;
+  const fallbackX = accent.x;
+  const fallbackY = accent.y;
+  state.tableAccent = null;
+  state.lastAccentPlayedAt = state.serviceElapsed;
+
+  if (!affectedTables.length) return false;
+
+  const affectedIds = new Set(affectedTables.map((t) => t.id));
+  for (const fl of state.tableFlourishes) {
+    if (affectedIds.has(fl.tableId)) fl.accented = true;
+  }
+
+  const anchor = affectedTables[0];
+  const isPair = affectedTables.length >= 2;
+  state.tablesideCount += 1;
+  state.shiftMetrics.accentHits += 1;
+
+  if (isPerfect) {
+    state.tablesidePerfects += 1;
+    state.shiftMetrics.accentPerfects += 1;
+    for (const tbl of affectedTables) {
+      tbl.flairTipMult = Math.max(tbl.flairTipMult, 1.55);
+      tbl.flairQuality = 'perfect';
+      if (tbl.group) tbl.hearts = Math.min(tbl.maxHearts, tbl.hearts + (isPair ? 2.0 : 2.5));
+      tbl.reactionTimer = 0.6;
+    }
+    const pts = isPair ? RULES.score.accentPairPerfect : RULES.score.accentPerfect;
+    awardScore(state, {
+      base: pts,
+      x: anchor.x ?? fallbackX,
+      y: (anchor.y ?? fallbackY) - 82,
+      multMode: 'flat',
+      customLabel: isPair ? `PAIR BON APPÉTIT! +${pts}` : `BON APPÉTIT! +${pts}`,
+      color: '#C41E2A',
+      size: isPair ? 23 : 21,
+      isStamp: true,
+      life: 1.25,
+      vy: -36,
+    });
+    state.specialCharge = Math.min(100, state.specialCharge + 10);
+    addFeverCharge(state, 12);
+    spawnFlairParticles(state, anchor.x, anchor.y, flairType, 12, true);
+    state.events.push({ type: 'accent_hit', value: 3, x: anchor.x, y: anchor.y });
+  } else {
+    for (const tbl of affectedTables) {
+      tbl.flairTipMult = Math.max(tbl.flairTipMult, 1.3);
+      tbl.flairQuality = tbl.flairQuality === 'perfect' ? 'perfect' : 'great';
+      if (tbl.group) tbl.hearts = Math.min(tbl.maxHearts, tbl.hearts + (isPair ? 1.2 : 1.5));
+      tbl.reactionTimer = 0.45;
+    }
+    const pts = isPair ? RULES.score.accentPairGreat : RULES.score.accentGreat;
+    awardScore(state, {
+      base: pts,
+      x: anchor.x ?? fallbackX,
+      y: (anchor.y ?? fallbackY) - 78,
+      multMode: 'flat',
+      customLabel: isPair ? `PAIR FINISH! +${pts}` : `GREAT FINISH! +${pts}`,
+      color: '#7A1F4B',
+      size: 19,
+      isStamp: true,
+      life: 1.1,
+      vy: -38,
+    });
+    state.specialCharge = Math.min(100, state.specialCharge + 6);
+    addFeverCharge(state, 8);
+    spawnFlairParticles(state, anchor.x, anchor.y, flairType, 7, true);
+    state.events.push({ type: 'accent_hit', value: 2, x: anchor.x, y: anchor.y });
+  }
+
+  return true;
+}
+
+export function updateTableFlourishesAndAccent(state: GameState, dt: number): void {
+  for (let i = state.tableFlourishes.length - 1; i >= 0; i--) {
+    const fl = state.tableFlourishes[i];
+    fl.elapsed += dt;
+    if (fl.elapsed < 0.5 && cosmeticRand() < dt * 7) {
+      spawnFlairParticles(state, fl.x, fl.y, fl.flairType, 1, false);
+    }
+    if (fl.elapsed >= fl.duration) {
+      state.tableFlourishes.splice(i, 1);
+    }
+  }
+
+  // Resolve deferred pair accent if the second signature serve gets cancelled or stalls.
+  if (state.pendingPairAccentTableIds.length > 0) {
+    const firstId = state.pendingPairAccentTableIds[0];
+    const waited = state.serviceElapsed - state.pendingPairAccentAt;
+    const stillPending = hasOtherSignatureDeliveryPending(state, firstId);
+    if (waited > 2.4 || !stillPending) {
+      const t = state.tables.find((x) => x.id === firstId);
+      state.pendingPairAccentTableIds = [];
+      if (t && t.state === 'eating' && t.orderItemId && waited < 1.1 && !state.tableAccent) {
+        const sig = MENU[t.orderItemId].signature;
+        if (sig) createTableAccent(state, t, t.orderItemId, sig, []);
+      }
+    }
+  }
+
+  if (state.tableAccent) {
+    const accent = state.tableAccent;
+    const tbl = state.tables.find((t) => t.id === accent.tableId);
+    if (!tbl || tbl.state !== 'eating') {
+      state.tableAccent = null;
+      return;
+    }
+    accent.elapsed += dt;
+    if (accent.elapsed >= accent.duration) {
+      state.tableAccent = null;
+      state.shiftMetrics.missedTablesidePrompts += 1;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Classic 6-Tap Overlay Mode (Preserved for A/B comparison & preference)    */
+/* ------------------------------------------------------------------------- */
 
 export function openTablesidePrompt(
   state: GameState,
@@ -35,6 +315,7 @@ export function openTablesidePrompt(
     y: tbl.y,
     tapFlash: 0,
   };
+  state.shiftMetrics.controlInterruptions += 1;
   state.events.push({ type: 'tableside_open', text: flairType, x: tbl.x, y: tbl.y });
 }
 
@@ -45,26 +326,7 @@ export function tapTablesidePrompt(state: GameState): boolean {
   prompt.taps += 1;
   prompt.tapFlash = 1.0;
   state.events.push({ type: 'tableside_tap', value: prompt.taps, x: prompt.x, y: prompt.y });
-
-  const colorMap: Record<SignatureFlair, string> = {
-    pepper: '#3A2E28',
-    glaze: '#8E1B22',
-    garnish: '#E3B04B',
-  };
-  const kind = prompt.flairType === 'pepper' ? 'pepper' : prompt.flairType === 'glaze' ? 'glaze' : 'star';
-  for (let i = 0; i < 6; i++) {
-    state.particles.push({
-      x: prompt.x + cosmeticRange(-26, 26),
-      y: prompt.y - 36 + cosmeticRange(-14, 10),
-      vx: cosmeticRange(-68, 68),
-      vy: cosmeticRange(-115, -45),
-      size: prompt.flairType === 'pepper' ? cosmeticRange(3.2, 5.2) : cosmeticRange(5, 8.5),
-      color: i % 2 === 0 ? colorMap[prompt.flairType] : '#E3B04B',
-      kind,
-      life: 0.6,
-      maxLife: 0.6,
-    });
-  }
+  spawnFlairParticles(state, prompt.x, prompt.y - 24, prompt.flairType, 6, false);
 
   if (prompt.taps >= prompt.targetTaps) {
     resolveTablesidePrompt(state);

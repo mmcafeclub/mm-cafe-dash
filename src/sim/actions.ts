@@ -11,9 +11,9 @@ import type {
 import { addFeverCharge, getScoreMultiplier, registerComboAction } from './combo.ts';
 import { fillPassWindows } from './kitchen.ts';
 import { cosmeticChoice, cosmeticRange, randChoice, randRange } from './rng.ts';
-import { computeStars } from './scoring.ts';
+import { computeCheckPayout, computeStars } from './scoring.ts';
 import { nextUid } from './state.ts';
-import { openTablesidePrompt } from './tableside.ts';
+import { triggerSignatureFinish } from './tableside.ts';
 
 const CONFETTI_COLORS = ['#C41E2A', '#E3B04B', '#EA7484', '#4F8A6E', '#7A1F4B', '#FBF4EA'] as const;
 
@@ -404,6 +404,11 @@ export function projectHands(state: GameState): HandItem[] {
  * Removes impossible/dependent steps (e.g., cancelled pickup's delivery or purged
  * ticket), preserves independent steps, and drops a brief SKIPPED marker on each.
  */
+export function clearHandoff(state: GameState): void {
+  state.waitress.handoffDishId = null;
+  state.waitress.handoffHandIndex = -1;
+}
+
 export function reconcileActionQueue(state: GameState, emitSkippedMarkers = true): ActionItem[] {
   const w = state.waitress;
   const simHands: SimHandEntry[] = w.hands.map((h, i) => ({ ...h, physicalIdx: i }));
@@ -420,6 +425,7 @@ export function reconcileActionQueue(state: GameState, emitSkippedMarkers = true
       w.currentAction = null;
       w.taskTimer = 0;
       w.taskDuration = 0;
+      clearHandoff(state);
       w.activePath = [];
       w.activePathKey = '';
       w.moving = false;
@@ -616,6 +622,7 @@ export function undoLastAction(state: GameState): boolean {
   if (w.currentAction && w.taskTimer <= 0) {
     const removed = w.currentAction;
     w.currentAction = null;
+    clearHandoff(state);
     w.activePath = [];
     w.activePathKey = '';
     w.moving = false;
@@ -752,6 +759,10 @@ export function beginTask(state: GameState, action: ActionItem): void {
   const ch = state.character;
   const rushTaskMult = ch.special.id === 'rush' && state.specialTimer > 0 ? 0.72 : 1.0;
 
+  clearHandoff(state);
+  w.taskTargetX = action.x;
+  w.taskTargetY = action.y;
+
   if (action.type === 'take_order') {
     const tbl = state.tables.find((t) => t.id === action.targetId);
     if (!tbl || (tbl.state !== 'ready_order' && tbl.state !== 'ready_reorder')) {
@@ -759,6 +770,8 @@ export function beginTask(state: GameState, action: ActionItem): void {
       reconcileActionQueue(state, true);
       return;
     }
+    w.taskTargetX = tbl.x;
+    w.taskTargetY = tbl.y;
     w.taskDuration = RULES.orderTime * ch.stats.orderTime * rushTaskMult;
     w.taskTimer = w.taskDuration;
     w.poseAnim = 'order_think';
@@ -766,6 +779,7 @@ export function beginTask(state: GameState, action: ActionItem): void {
   } else if (action.type === 'pickup_food') {
     const winIdx = typeof action.targetId === 'number' ? action.targetId : -1;
     const win = state.passWindows[winIdx];
+    const lw = state.layout.kitchen.windows[winIdx];
     if (
       !win ||
       win.state !== 'ready' ||
@@ -778,23 +792,35 @@ export function beginTask(state: GameState, action: ActionItem): void {
       reconcileActionQueue(state, true);
       return;
     }
+    if (lw) {
+      w.taskTargetX = lw.x;
+      w.taskTargetY = lw.y;
+    }
     w.taskDuration = RULES.pickupTime * rushTaskMult;
     w.taskTimer = w.taskDuration;
     w.poseAnim = 'reach';
     w.poseTimer = w.taskDuration;
   } else if (action.type === 'serve_food') {
     const tbl = state.tables.find((t) => t.id === action.targetId);
-    const hasDish =
-      tbl &&
-      tbl.state === 'waiting_food' &&
-      tbl.orderItemId &&
-      w.hands.some((h) => h.kind === 'food' && h.itemId === tbl.orderItemId);
-    if (!hasDish) {
+    let hIdx = -1;
+    if (tbl && tbl.state === 'waiting_food' && tbl.orderItemId) {
+      hIdx = w.hands.findIndex(
+        (h) => h.kind === 'food' && h.itemId === tbl.orderItemId && h.tableId === tbl.id && !h.orphaned,
+      );
+      if (hIdx === -1) {
+        hIdx = w.hands.findIndex((h) => h.kind === 'food' && h.itemId === tbl.orderItemId);
+      }
+    }
+    if (!tbl || hIdx === -1 || !tbl.orderItemId) {
       addSkippedMarker(state, action.x, action.y, 'SKIPPED');
       w.currentAction = null;
       reconcileActionQueue(state, true);
       return;
     }
+    w.taskTargetX = tbl.x;
+    w.taskTargetY = tbl.y;
+    w.handoffDishId = tbl.orderItemId;
+    w.handoffHandIndex = hIdx;
     w.taskDuration = RULES.serveTime * rushTaskMult;
     w.taskTimer = w.taskDuration;
     w.poseAnim = 'serve';
@@ -806,6 +832,8 @@ export function beginTask(state: GameState, action: ActionItem): void {
       reconcileActionQueue(state, true);
       return;
     }
+    w.taskTargetX = tbl.x;
+    w.taskTargetY = tbl.y;
     w.taskDuration = RULES.checkTime * rushTaskMult;
     w.taskTimer = w.taskDuration;
     w.poseAnim = 'bow';
@@ -817,6 +845,8 @@ export function beginTask(state: GameState, action: ActionItem): void {
       reconcileActionQueue(state, true);
       return;
     }
+    w.taskTargetX = tbl.x;
+    w.taskTargetY = tbl.y;
     w.taskDuration = RULES.busTime * ch.stats.busTime * rushTaskMult;
     w.taskTimer = w.taskDuration;
     w.poseAnim = 'wipe';
@@ -828,6 +858,8 @@ export function beginTask(state: GameState, action: ActionItem): void {
       reconcileActionQueue(state, true);
       return;
     }
+    w.taskTargetX = state.layout.dishDrop.x + state.layout.dishDrop.w / 2;
+    w.taskTargetY = state.layout.dishDrop.y + state.layout.dishDrop.h / 2;
     w.taskDuration = RULES.dropTime * rushTaskMult;
     w.taskTimer = w.taskDuration;
     w.poseAnim = 'reach';
@@ -842,6 +874,8 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
   const w = state.waitress;
   const ch = state.character;
   const lv = state.level;
+
+  clearHandoff(state);
 
   if (action.type === 'take_order') {
     const tbl = state.tables.find((t) => t.id === action.targetId);
@@ -883,7 +917,7 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     });
 
     state.events.push({ type: 'order' });
-    holdPose(state, 'order_write', 0.4);
+    holdPose(state, 'order_write', 0.32);
     sayLine(state, 'order', 1.1);
     registerComboAction(state, tbl.x, tbl.y - 54);
     grantPoints(state, RULES.score.order * (tbl.group.spec.vip ? 2 : 1), 0, tbl.x, tbl.y - 72);
@@ -961,9 +995,17 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
       state.serveStreak = 1;
     }
     state.lastServeTime = state.serviceElapsed;
-    if (state.serveStreak >= 2 && seenTips) seenTips.doublePickup = true;
+    if (state.serveStreak >= 2) {
+      state.shiftMetrics.doubleServesCount += 1;
+      if (seenTips) seenTips.doublePickup = true;
+    }
 
-    holdPose(state, 'serve', 0.48);
+    const expressActive = ch.special.id === 'rush' && state.specialTimer > 0;
+    if (expressActive && state.serveStreak >= 2) {
+      state.shiftMetrics.hannaExpressStreakSaves += 1;
+    }
+
+    holdPose(state, w.hands.length > 0 ? 'present' : 'bow', 0.28);
     sayLine(state, 'serve', 1.25);
     registerComboAction(state, tbl.x, tbl.y - 54);
     state.events.push({ type: 'serve', value: state.comboCount });
@@ -973,16 +1015,32 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     spawnParticles(state, tbl.x, tbl.y - 18, isFav ? 12 : 8, 'heart', tbl.group.spec.vip ? '#E3B04B' : '#EA7484');
 
     if (state.serveStreak === 2) {
-      grantPoints(state, RULES.score.doubleServe, 0, tbl.x, tbl.y - 102, 'DOUBLE SERVE!', true);
+      grantPoints(
+        state,
+        RULES.score.doubleServe,
+        0,
+        tbl.x,
+        tbl.y - 102,
+        expressActive ? 'EXPRESS DOUBLE!' : 'DOUBLE SERVE!',
+        true,
+      );
       state.events.push({ type: 'double_serve', value: 2 });
     } else if (state.serveStreak >= 3) {
-      grantPoints(state, RULES.score.tripleServe, 0, tbl.x, tbl.y - 102, 'TRIPLE SERVE!', true);
+      grantPoints(
+        state,
+        RULES.score.tripleServe,
+        0,
+        tbl.x,
+        tbl.y - 102,
+        expressActive ? 'EXPRESS TRIPLE!' : 'TRIPLE SERVE!',
+        true,
+      );
       state.events.push({ type: 'double_serve', value: 3 });
     }
 
-    // Trigger Western Bistro Tableside Finishing on Signature ★ dishes!
+    // Trigger Western Bistro Tableside Finishing (on-table accent default or classic 6-tap switch)
     if (dish.signature) {
-      openTablesidePrompt(state, tbl, dish.id, dish.signature);
+      triggerSignatureFinish(state, tbl, dish.id, dish.signature);
     }
 
     reconcileOrphanedHands(state);
@@ -992,25 +1050,30 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     if (!tbl || tbl.state !== 'ready_check' || !tbl.group) return;
     if (seenTips) seenTips.check = true;
 
-    const ratio = Math.max(0.2, Math.min(1, tbl.hearts / tbl.maxHearts));
-    const sparkleBonus = ch.special.id === 'sparkle' && state.specialTimer > 0 ? 1.35 : 1.0;
-    const matchTipMult = tbl.colorMatched ? 1.15 : 1.0;
-    const tipMult =
-      tbl.group.spec.tip *
-      ch.stats.tip *
-      sparkleBonus *
-      matchTipMult *
-      tbl.flairTipMult *
-      (tbl.group.favoriteId ? RULES.favoriteTipMult : 1.0);
-    const tip = Math.round(tbl.billAmount * RULES.tipRate * ratio * tipMult);
-
+    const payout = computeCheckPayout(state, tbl);
+    state.cleanServeStreak += 1;
     state.servedGuests += tbl.group.size;
     state.events.push({ type: 'coin' });
-    holdPose(state, 'bow', 0.48);
+    holdPose(state, 'bow', 0.42);
     sayLine(state, 'check', 1.2);
     registerComboAction(state, tbl.x, tbl.y - 54);
     launchFlyingCoins(state, tbl.x, tbl.y - 18, tbl.group.spec.vip ? 8 : 5);
-    grantPoints(state, tbl.billAmount, tip, tbl.x, tbl.y - 74, tbl.group.spec.vip ? 'VIP' : '');
+    grantPoints(state, payout.bill, payout.totalTip, tbl.x, tbl.y - 74, tbl.group.spec.vip ? 'VIP' : '');
+
+    if (payout.charmExtraTip > 0) {
+      state.shiftMetrics.irisCharmChecks += 1;
+      state.shiftMetrics.irisCharmBonusTips += payout.charmExtraTip;
+      const shownExtra = Math.round(payout.charmExtraTip * (state.feverTimer > 0 ? 1.5 : 1));
+      addFloat(state, tbl.x, tbl.y - 102, `✦ CHARM TIP +${shownExtra}`, '#D49A24', 18, true);
+      state.events.push({ type: 'iris_charm_tip', value: payout.charmExtraTip, x: tbl.x, y: tbl.y });
+    }
+    if (payout.waiCareBonus > 0) {
+      state.shiftMetrics.waiPerfectCareChecks += 1;
+      state.shiftMetrics.waiPerfectCareBonus += payout.waiCareBonus;
+      const shownCare = Math.round(payout.waiCareBonus * (state.feverTimer > 0 ? 1.5 : 1));
+      addFloat(state, tbl.x, tbl.y - 102, `♥ 5★ CARE +${shownCare}`, '#4F8A6E', 18, true);
+    }
+
     addSpecialCharge(state, 'check');
     addFeverCharge(state, RULES.feverCharge.check);
     spawnParticles(state, tbl.x, tbl.y - 18, 10, 'star', '#E3B04B');
@@ -1106,11 +1169,53 @@ export function triggerSuper(state: GameState): boolean {
   sayLine(state, 'special', 1.7);
 
   if (ch.special.id === 'sparkle') {
+    state.shiftMetrics.irisCharmActivations += 1;
     for (const g of state.queue) g.hearts = Math.min(g.maxHearts, g.hearts + 2);
     for (const t of state.tables) if (t.group) t.hearts = Math.min(t.maxHearts, t.hearts + 2);
   } else if (ch.special.id === 'hospitality') {
-    for (const g of state.queue) g.hearts = g.maxHearts;
-    for (const t of state.tables) if (t.group) t.hearts = t.maxHearts;
+    let rescuedCount = 0;
+    let totalRestored = 0;
+
+    for (const g of state.queue) {
+      const prev = g.hearts;
+      const delta = Math.max(0, g.maxHearts - prev);
+      if (delta >= 0.15) totalRestored += delta;
+      if (prev <= 2.4 && delta >= 0.15) {
+        rescuedCount += 1;
+        addFloat(state, g.x, g.y - 44, `RESCUED! +${delta.toFixed(1)}♥`, '#4F8A6E', 15, true);
+        spawnParticles(state, g.x, g.y - 16, 10, 'heart', '#4F8A6E');
+      } else if (delta >= 0.35) {
+        addFloat(state, g.x, g.y - 40, `+${delta.toFixed(1)}♥`, '#EA7484', 14);
+        spawnParticles(state, g.x, g.y - 14, 5, 'heart', '#EA7484');
+      }
+      g.hearts = g.maxHearts;
+    }
+
+    for (const t of state.tables) {
+      if (!t.group) continue;
+      const prev = t.hearts;
+      const delta = Math.max(0, t.maxHearts - prev);
+      if (delta >= 0.15) totalRestored += delta;
+      if (prev <= 2.4 && delta >= 0.15) {
+        rescuedCount += 1;
+        t.reactionTimer = 0.65;
+        t.pulseTimer = 0.45;
+        addFloat(state, t.x, t.y - 84, `RESCUED! +${delta.toFixed(1)}♥`, '#4F8A6E', 16, true);
+        spawnParticles(state, t.x, t.y - 20, 10, 'heart', '#4F8A6E');
+      } else if (delta >= 0.35) {
+        t.reactionTimer = 0.45;
+        addFloat(state, t.x, t.y - 78, `+${delta.toFixed(1)}♥`, '#EA7484', 14);
+        spawnParticles(state, t.x, t.y - 16, 5, 'heart', '#EA7484');
+      }
+      t.hearts = t.maxHearts;
+    }
+
+    state.shiftMetrics.waiRescues += rescuedCount;
+    state.shiftMetrics.waiHeartsRestored += totalRestored;
+    if (rescuedCount > 0) {
+      addFloat(state, state.waitress.x, state.waitress.y - 118, `RESCUED ${rescuedCount}!`, '#4F8A6E', 18, true);
+      state.events.push({ type: 'wai_rescue', value: rescuedCount, x: state.waitress.x, y: state.waitress.y });
+    }
   }
 
   state.events.push({ type: 'special', text: ch.special.name });

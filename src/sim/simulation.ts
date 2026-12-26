@@ -28,7 +28,7 @@ import {
 } from './rng.ts';
 import { computeStars } from './scoring.ts';
 import { nextUid } from './state.ts';
-import { updateTablesidePrompt } from './tableside.ts';
+import { updateTableFlourishesAndAccent, updateTablesidePrompt } from './tableside.ts';
 
 export { computeStars };
 
@@ -102,6 +102,7 @@ export function spawnGroup(state: GameState): boolean {
 
 export function handleWalkout(state: GameState, x: number, y: number): boolean {
   state.walkouts += 1;
+  state.cleanServeStreak = 0;
   state.reputation = Math.max(0, state.reputation - 1);
   breakCombo(state);
   state.hitFlashTimer = 0.42;
@@ -116,6 +117,8 @@ export function handleWalkout(state: GameState, x: number, y: number): boolean {
     state.phase = 'ended';
     state.finalStars = 0;
     state.tablesidePrompt = null;
+    state.tableAccent = null;
+    state.tableFlourishes = [];
     state.events.push({ type: 'stage_end', flag: false, value: 0 });
     return true;
   }
@@ -205,13 +208,14 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
     return;
   }
 
-  // Update tableside prompt at real-time speed; bullet-time slows shift underneath!
+  // Classic 6-tap prompt slows shift underneath; on-table accent runs at full 1.0x real-time speed!
   updateTablesidePrompt(state, rawDt);
   const speedScale = state.qaMode ? 1.5 : 1.0;
   const dt = rawDt * (state.tablesidePrompt ? RULES.tablesideSlowMo : speedScale);
 
   // Continuous service clock runs through BOTH 'playing' and 'closing' (never pause/countdown/ended).
   state.serviceElapsed += dt;
+  updateTableFlourishesAndAccent(state, dt);
 
   const ch = state.character;
   const lv = state.level;
@@ -247,6 +251,8 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
     if (!anyLeft || state.closingLeft <= 0) {
       state.phase = 'ended';
       state.tablesidePrompt = null;
+      state.tableAccent = null;
+      state.tableFlourishes = [];
       state.finalStars = computeStars(state.score, lv, true);
       state.starsReached = state.finalStars;
       state.events.push({ type: 'stage_end', flag: state.finalStars >= 1, value: state.finalStars });

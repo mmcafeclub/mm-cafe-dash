@@ -1,8 +1,9 @@
-import { TABLE_COLOR_META } from '../core/config.ts';
+import { RULES, TABLE_COLOR_META } from '../core/config.ts';
 import type { ActionItem, GameState, SeenTips, TableState } from '../core/types.ts';
 import { computeWalkPath } from '../sim/pathing.ts';
 import { cosmeticRange, lerp } from '../sim/rng.ts';
-import { drawCharacterFrame } from './assets.ts';
+import { computeCheckPayout } from '../sim/scoring.ts';
+import { drawCharacterFrame, type CharacterDrawTransform } from './assets.ts';
 import { drawActionBubble, drawDishIcon, drawHeldTray } from './dishes.ts';
 import { drawCachedEnvironment } from './environment.ts';
 import { drawGuestAvatar } from './guests.ts';
@@ -17,7 +18,7 @@ import {
 } from './primitives.ts';
 
 export interface HitTarget {
-  type: 'kitchen_window' | 'dish_drop' | 'queue' | 'table' | 'waypoint';
+  type: 'kitchen_window' | 'dish_drop' | 'queue' | 'table' | 'waypoint' | 'table_accent';
   id: number | string;
   queueIndex?: number;
 }
@@ -137,7 +138,15 @@ export function hitTestScene(state: GameState, x: number, y: number): HitTarget 
     }
   }
 
-  // 5. Dining tables (generous hitboxes including chairs & action bubbles)
+  // 5. Optional on-table Chef's Touch accent ring (never blocks seating or service!)
+  if (state.tableAccent && state.selectedQueueId === null) {
+    const primaryTbl = state.tables.find((t) => t.id === state.tableAccent!.tableId);
+    if (primaryTbl?.state === 'eating' && Math.hypot(x - state.tableAccent.x, y - state.tableAccent.y) <= 44) {
+      return { type: 'table_accent', id: state.tableAccent.id };
+    }
+  }
+
+  // 6. Dining tables (generous hitboxes including chairs & action bubbles)
   for (const tbl of state.tables) {
     const hw = tbl.w / 2 + (tbl.seats === 2 ? 56 : 26);
     const hh = tbl.h / 2 + 24;
@@ -193,6 +202,10 @@ export function renderGameScene(
   drawables.sort((a, b) => a.y - b.y);
   drawables.forEach((d) => d.draw());
 
+  // Smooth dish transfer arc & automatic on-table signature garnishes over tabletops
+  drawActiveHandoff(ctx, state);
+  drawTableFlourishes(ctx, state, rc);
+
   drawWalkingGuests(ctx, state, rc);
 
   // 6. Queue cards on left carpet
@@ -208,6 +221,7 @@ export function renderGameScene(
 
   // 9. Priority gameplay signals (bubbles + hearts sorted so lowest-patience urgent tables stay on top!)
   drawTableSignals(ctx, state, rc);
+  drawTableAccent(ctx, state, rc);
 
   // 10. Level 1 visual coaching arrows (including double pickup & double dirty return)
   drawFirstTimeGuide(ctx, state, rc);
@@ -509,7 +523,7 @@ function drawTable(c: CanvasRenderingContext2D, state: GameState, tbl: TableStat
         mood: getTableMood(tbl),
         facing: ch.facing,
         guestType: tbl.group.typeKey,
-        scale: tbl.isBooth ? 0.86 : 0.94,
+        scale: tbl.isBooth ? 0.94 : 1.04,
         bob,
         clock: rc.uiClock,
         readingMenu: tbl.state === 'browsing',
@@ -591,7 +605,7 @@ function drawTable(c: CanvasRenderingContext2D, state: GameState, tbl: TableStat
         mood: getTableMood(tbl),
         facing: 'back',
         guestType: tbl.group.typeKey,
-        scale: tbl.isBooth ? 0.86 : 0.94,
+        scale: tbl.isBooth ? 0.94 : 1.04,
         bob,
         clock: rc.uiClock,
       });
@@ -643,12 +657,229 @@ function drawTableSignals(c: CanvasRenderingContext2D, state: GameState, rc: Ren
       });
       drawHeartMeter(c, tbl.x, bubbleY - 36, tbl.hearts, tbl.maxHearts, heartsFrozen, rc.uiClock);
     } else if (tbl.state === 'ready_check') {
-      drawActionBubble(c, tbl.x, bubbleY, 'check', { pulse: rc.uiClock });
+      // Iris Starlight Charm halo behind check bubble when active
+      const irisActive = state.character.special.id === 'sparkle' && state.specialTimer > 0;
+      const irisReady = state.character.special.id === 'sparkle' && state.specialCharge >= 100 && !irisActive;
+      if (irisActive) {
+        c.save();
+        const hp = 1 + Math.sin(rc.uiClock * 10) * 0.1;
+        c.fillStyle = 'rgba(246, 201, 91, 0.34)';
+        c.strokeStyle = '#E3B04B';
+        c.lineWidth = 2.6;
+        c.beginPath();
+        c.arc(tbl.x, bubbleY, 31 * hp, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.restore();
+      }
+      drawActionBubble(c, tbl.x, bubbleY, 'check', { pulse: rc.uiClock, highlight: irisActive });
       drawHeartMeter(c, tbl.x, bubbleY - 36, tbl.hearts, tbl.maxHearts, heartsFrozen, rc.uiClock);
+
+      // Character-specific check tip value callouts
+      if (state.character.id === 'iris') {
+        const preview = computeCheckPayout(state, tbl, { assumeCharm: true });
+        if (preview.charmExtraTip > 0 && (irisActive || irisReady)) {
+          const pulseScale = irisReady ? 1 + Math.sin(rc.uiClock * 9) * 0.06 : 1;
+          c.save();
+          c.translate(tbl.x + 38, bubbleY - 12);
+          c.scale(pulseScale, pulseScale);
+          c.fillStyle = irisActive ? '#F6C95B' : '#1C1719';
+          c.strokeStyle = irisActive ? '#1C1719' : '#F6C95B';
+          c.lineWidth = 2;
+          const lbl = `✦ +${preview.charmExtraTip}`;
+          c.font = '900 10px "Plus Jakarta Sans", system-ui, sans-serif';
+          const pw = Math.max(46, c.measureText(lbl).width + 12);
+          drawRoundedRect(c, -pw / 2, -10, pw, 20, 10);
+          c.fill();
+          c.stroke();
+          c.fillStyle = irisActive ? '#1C1719' : '#F6C95B';
+          c.textAlign = 'center';
+          c.fillText(lbl, 0, 3.5);
+          c.restore();
+        }
+      } else if (state.character.id === 'wai' && tbl.hearts >= RULES.waiCareHeartThreshold) {
+        const preview = computeCheckPayout(state, tbl);
+        if (preview.waiCareBonus > 0) {
+          c.save();
+          c.translate(tbl.x + 38, bubbleY - 12);
+          c.fillStyle = '#E9F6EE';
+          c.strokeStyle = '#4F8A6E';
+          c.lineWidth = 2;
+          const lbl = `♥ +${preview.waiCareBonus}`;
+          c.font = '900 10px "Plus Jakarta Sans", system-ui, sans-serif';
+          const pw = Math.max(46, c.measureText(lbl).width + 12);
+          drawRoundedRect(c, -pw / 2, -10, pw, 20, 10);
+          c.fill();
+          c.stroke();
+          c.fillStyle = '#2D5844';
+          c.textAlign = 'center';
+          c.fillText(lbl, 0, 3.5);
+          c.restore();
+        }
+      }
     } else if (tbl.state === 'dirty') {
       drawActionBubble(c, tbl.x, tbl.y - 44, 'dirty', { pulse: rc.uiClock });
     }
   }
+}
+
+function drawActiveHandoff(c: CanvasRenderingContext2D, state: GameState): void {
+  const w = state.waitress;
+  if (
+    !w.currentAction ||
+    w.currentAction.type !== 'serve_food' ||
+    w.taskTimer <= 0 ||
+    w.taskDuration <= 0 ||
+    !w.handoffDishId
+  ) {
+    return;
+  }
+  const p = 1 - w.taskTimer / Math.max(0.01, w.taskDuration);
+  if (p < 0.35) return;
+  const u = Math.max(0, Math.min(1, (p - 0.35) / 0.65));
+  const ease = 1 - Math.pow(1 - u, 2);
+  const dir = w.taskTargetX < w.x ? -1 : 1;
+  const sx = w.x + dir * 24;
+  const sy = w.y - 54;
+  const tx = w.taskTargetX;
+  const ty = w.taskTargetY - 3;
+  const x = lerp(sx, tx, ease);
+  const y = lerp(sy, ty, ease) - Math.sin(u * Math.PI) * 14;
+  drawDishIcon(c, w.handoffDishId, x, y, lerp(0.84, 1.0, ease), true);
+}
+
+function drawTableFlourishes(c: CanvasRenderingContext2D, state: GameState, rc: RenderContextState): void {
+  for (const fl of state.tableFlourishes) {
+    const u = Math.max(0, Math.min(1, fl.elapsed / Math.max(0.01, fl.duration)));
+    const alpha = u < 0.2 ? u / 0.2 : Math.max(0, 1 - (u - 0.2) / 0.8);
+    c.save();
+    c.translate(fl.x, fl.y);
+    c.globalAlpha = alpha * (fl.accented ? 1 : 0.88);
+    if (fl.flairType === 'glaze') {
+      // Crimson-gold demi-glace swirl arc over plate
+      c.strokeStyle = fl.accented ? '#F6C95B' : '#8E1B22';
+      c.lineWidth = fl.accented ? 4.2 : 3.2;
+      c.lineCap = 'round';
+      c.beginPath();
+      c.arc(0, -2, 20 + u * 8, -Math.PI * 0.9, -Math.PI * 0.9 + Math.min(1, u * 1.45) * Math.PI * 1.65);
+      c.stroke();
+      c.strokeStyle = '#E3B04B';
+      c.lineWidth = 2;
+      c.beginPath();
+      c.arc(0, -2, 13 + u * 5, Math.PI * 0.1, Math.PI * 0.1 + Math.min(1, u * 1.4) * Math.PI * 1.3);
+      c.stroke();
+    } else if (fl.flairType === 'pepper') {
+      // Fresh cracked pepper shimmer burst
+      for (let i = 0; i < 6; i++) {
+        const ang = (i / 6) * Math.PI * 2 + u * 1.6;
+        const dist = 10 + u * 18;
+        c.fillStyle = i % 2 === 0 ? '#3A2E28' : '#E3B04B';
+        c.beginPath();
+        c.arc(Math.cos(ang) * dist, Math.sin(ang) * dist * 0.65 - 6, fl.accented ? 3.4 : 2.5, 0, Math.PI * 2);
+        c.fill();
+      }
+    } else {
+      // Artisan garnish golden star-ribbon spiral
+      const a = u * Math.PI * 2.4;
+      c.strokeStyle = '#E3B04B';
+      c.lineWidth = 2.6;
+      c.beginPath();
+      c.ellipse(0, -4, 22 + u * 6, 12 + u * 3, 0, a, a + Math.PI * 1.1);
+      c.stroke();
+      drawStarShape(c, Math.cos(a) * 20, -4 + Math.sin(a) * 10, fl.accented ? 7.5 : 5.5, '#F6C95B');
+      if (rc.uiClock >= 0) {
+        drawStarShape(c, -Math.cos(a) * 14, -10 - Math.sin(a) * 7, 4, '#EA7484');
+      }
+    }
+    c.restore();
+  }
+}
+
+function drawTableAccent(c: CanvasRenderingContext2D, state: GameState, rc: RenderContextState): void {
+  const accent = state.tableAccent;
+  if (!accent) return;
+  const u = Math.max(0, Math.min(1, accent.elapsed / Math.max(0.01, accent.duration)));
+  const inSweet = u >= accent.sweetStart && u <= accent.sweetEnd;
+  const isHover = rc.hoverTarget?.type === 'table_accent';
+  const targetR = 22;
+  const outerR = lerp(44, 16, u);
+  const isPair = accent.linkedTableIds.length > 0;
+
+  // Faint link line for paired rapid signature serves
+  if (isPair) {
+    c.save();
+    c.strokeStyle = 'rgba(246, 201, 91, 0.72)';
+    c.lineWidth = 3;
+    c.setLineDash([6, 5]);
+    for (const id of accent.linkedTableIds) {
+      const lt = state.tables.find((t) => t.id === id);
+      if (!lt) continue;
+      c.beginPath();
+      c.moveTo(accent.x, accent.y);
+      c.lineTo(lt.x, lt.y - 6);
+      c.stroke();
+      c.fillStyle = 'rgba(246, 201, 91, 0.25)';
+      c.beginPath();
+      c.arc(lt.x, lt.y - 6, 18, 0, Math.PI * 2);
+      c.fill();
+    }
+    c.restore();
+  }
+
+  c.save();
+  c.translate(accent.x, accent.y);
+
+  // Sweet-spot radial wash
+  if (inSweet) {
+    c.fillStyle = 'rgba(246, 201, 91, 0.24)';
+    c.beginPath();
+    c.arc(0, 0, targetR + 9, 0, Math.PI * 2);
+    c.fill();
+  }
+
+  // Fixed target ring
+  c.strokeStyle = inSweet ? '#C41E2A' : 'rgba(28, 23, 25, 0.75)';
+  c.lineWidth = isHover ? 4.8 : inSweet ? 4.2 : 3;
+  c.beginPath();
+  c.arc(0, 0, targetR, 0, Math.PI * 2);
+  c.stroke();
+
+  // Inner bright sweet-band highlight
+  if (inSweet) {
+    c.strokeStyle = '#F6C95B';
+    c.lineWidth = 2.6;
+    c.beginPath();
+    c.arc(0, 0, targetR - 4, 0, Math.PI * 2);
+    c.stroke();
+  }
+
+  // Shrinking timing ring (fully readable muted!)
+  c.strokeStyle = inSweet ? '#F6C95B' : '#FFFFFF';
+  c.lineWidth = inSweet ? 4.5 : 3.2;
+  c.beginPath();
+  c.arc(0, 0, outerR, 0, Math.PI * 2);
+  c.stroke();
+
+  c.strokeStyle = '#1C1719';
+  c.lineWidth = 1.4;
+  c.beginPath();
+  c.arc(0, 0, outerR + 2.2, 0, Math.PI * 2);
+  c.stroke();
+
+  // Crisp pill caption below ring
+  const label = isPair ? 'PAIR ★' : 'TAP ★';
+  c.fillStyle = inSweet ? '#C41E2A' : '#1C1719';
+  c.strokeStyle = inSweet ? '#F6C95B' : '#FBF4EA';
+  c.lineWidth = 2;
+  drawRoundedRect(c, -28, targetR + 6, 56, 19, 9);
+  c.fill();
+  c.stroke();
+  c.fillStyle = '#FFFFFF';
+  c.font = '900 10px "Plus Jakarta Sans", system-ui, sans-serif';
+  c.textAlign = 'center';
+  c.fillText(label, 0, targetR + 19);
+
+  c.restore();
 }
 
 function drawQueue(c: CanvasRenderingContext2D, state: GameState, rc: RenderContextState): void {
@@ -730,12 +961,14 @@ function drawWalkingGuests(c: CanvasRenderingContext2D, state: GameState, rc: Re
     const count = wg.group.size;
     const spacing = count >= 5 ? 18 : 24;
     const startX = wg.x - ((count - 1) * spacing) / 2;
+    const dx = wg.targetX - wg.x;
+    const facing = dx < -4 ? 'left' : dx > 4 ? 'right' : 'front';
     for (let i = 0; i < count; i++) {
       drawGuestAvatar(c, wg.group.members[i], startX + i * spacing, wg.y, {
         mood: wg.kind === 'to_exit' ? 'happy' : 'neutral',
-        facing: wg.kind === 'to_exit' ? 'front' : 'right',
+        facing,
         guestType: wg.group.typeKey,
-        scale: count >= 5 ? 0.66 : 0.78,
+        scale: count >= 5 ? 0.72 : 0.86,
         bob,
         clock: rc.uiClock,
         isVip: Boolean(wg.group.spec.vip && i === 0),
@@ -785,10 +1018,11 @@ function drawActionWaypoints(c: CanvasRenderingContext2D, state: GameState, rc: 
   const badges = getWaypointBadges(state);
   if (!badges.length) return;
 
+  const hannaExpress = state.character.special.id === 'rush' && state.specialTimer > 0;
   c.save();
   // Honest route line computed with the exact same aisle-corner pathfinder as simulation movement
-  c.strokeStyle = 'rgba(28, 23, 25, 0.34)';
-  c.lineWidth = 3.2;
+  c.strokeStyle = hannaExpress ? 'rgba(227, 176, 75, 0.85)' : 'rgba(28, 23, 25, 0.34)';
+  c.lineWidth = hannaExpress ? 4.4 : 3.2;
   c.setLineDash([8, 6]);
   c.beginPath();
   let cur = { x: w.x, y: w.y };
@@ -815,9 +1049,40 @@ function drawActionWaypoints(c: CanvasRenderingContext2D, state: GameState, rc: 
   c.setLineDash([]);
 
   // Clear commitment badges drawn on top of tables (never occluded by heart meters!)
-  for (const b of badges) {
+  const firstServeBadgeIdx = badges.findIndex((b) => b.action.type === 'serve_food');
+  const hannaStreakRem =
+    state.character.id === 'hanna' && state.serveStreak >= 1
+      ? RULES.doubleServeWindow - (state.serviceElapsed - state.lastServeTime)
+      : 0;
+
+  for (let i = 0; i < badges.length; i++) {
+    const b = badges[i];
     const isHovered = rc.hoverTarget?.type === 'waypoint' && rc.hoverTarget.queueIndex === b.queueIndex;
     const radius = isHovered ? 17 : 14.5;
+
+    // Hanna streak-window countdown arc around next queued serve badge
+    if (i === firstServeBadgeIdx && hannaStreakRem > 0) {
+      const frac = Math.max(0, Math.min(1, hannaStreakRem / RULES.doubleServeWindow));
+      c.strokeStyle = '#F6C95B';
+      c.lineWidth = 4;
+      c.beginPath();
+      c.arc(b.x, b.y, radius + 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+      c.stroke();
+      if (hannaStreakRem <= 3.5 && state.specialCharge >= 100 && state.specialTimer <= 0) {
+        c.fillStyle = '#C41E2A';
+        c.strokeStyle = '#F6C95B';
+        c.lineWidth = 1.6;
+        c.beginPath();
+        c.arc(b.x - radius * 0.9, b.y - radius * 0.9, 8.5, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#F6C95B';
+        c.font = '900 10px "Plus Jakarta Sans", system-ui, sans-serif';
+        c.textAlign = 'center';
+        c.fillText('⚡', b.x - radius * 0.9, b.y - radius * 0.9 + 3.5);
+      }
+    }
+
     c.fillStyle = b.isCurrent ? '#C41E2A' : isHovered ? '#7A1F4B' : '#1C1719';
     c.strokeStyle = isHovered ? '#F6C95B' : '#FBF4EA';
     c.lineWidth = isHovered ? 3.2 : 2.5;
@@ -848,6 +1113,18 @@ function drawActionWaypoints(c: CanvasRenderingContext2D, state: GameState, rc: 
   c.restore();
 }
 
+function getPoseFlipX(animName: string, waitressX: number, targetX: number): boolean {
+  // Natural sprite orientations in base atlas:
+  // reach / order_think / order_write face RIGHT; wipe / serve / present face LEFT.
+  if (animName === 'reach' || animName === 'order_think' || animName === 'order_write') {
+    return targetX < waitressX - 4;
+  }
+  if (animName === 'wipe' || animName === 'serve' || animName === 'present') {
+    return targetX > waitressX + 4;
+  }
+  return false;
+}
+
 function drawWaitress(c: CanvasRenderingContext2D, state: GameState, rc: RenderContextState): void {
   const w = state.waitress;
   const ch = state.character;
@@ -859,6 +1136,8 @@ function drawWaitress(c: CanvasRenderingContext2D, state: GameState, rc: RenderC
   let frameIdx = 0;
   let flipX = false;
   let bob = Math.sin(w.walkPhase) * -1.4;
+  let transform: CharacterDrawTransform | undefined;
+  let hideHandIndex = -1;
 
   // Walking ALWAYS takes priority over lingering poses so server never slides across the floor!
   if (w.moving) {
@@ -866,8 +1145,53 @@ function drawWaitress(c: CanvasRenderingContext2D, state: GameState, rc: RenderC
     frameIdx = Math.floor(w.walkPhase) % 3;
     flipX = w.flipX;
     bob = Math.abs(Math.sin(w.walkPhase * Math.PI)) * -2.4;
+  } else if (w.taskTimer > 0 && w.taskDuration > 0 && w.currentAction) {
+    const p = Math.max(0, Math.min(1, 1 - w.taskTimer / Math.max(0.01, w.taskDuration)));
+    const dir = w.taskTargetX < w.x ? -1 : 1;
+    bob = 0;
+
+    switch (w.currentAction.type) {
+      case 'serve_food':
+        if (p < 0.35) {
+          animName = 'serve';
+          transform = { scaleX: 1.03, scaleY: 0.96 };
+        } else {
+          animName = 'reach';
+          const leanAmt = rc.reducedShake ? 0 : dir * 0.065 * ((p - 0.35) / 0.65);
+          transform = { leanRad: leanAmt };
+          hideHandIndex = w.handoffHandIndex;
+        }
+        break;
+      case 'take_order':
+        if (p < 0.45) {
+          animName = 'order_think';
+        } else {
+          animName = 'order_write';
+          transform = { offsetY: rc.reducedShake ? 0 : Math.sin(p * Math.PI * 4) * -1.8 };
+        }
+        break;
+      case 'collect_check':
+        if (p < 0.45) {
+          animName = 'present';
+        } else {
+          animName = 'bow';
+          transform = { scaleY: 0.96 };
+        }
+        break;
+      case 'bus_table':
+        animName = 'wipe';
+        transform = { leanRad: rc.reducedShake ? 0 : Math.sin(p * Math.PI * 3) * 0.075 };
+        break;
+      case 'pickup_food':
+      case 'drop_dishes':
+        animName = 'reach';
+        transform = { scaleX: 1.02, scaleY: 0.97 };
+        break;
+    }
+    flipX = getPoseFlipX(animName, w.x, w.taskTargetX);
   } else if (w.poseAnim && w.poseTimer > 0) {
     animName = w.poseAnim;
+    flipX = getPoseFlipX(animName, w.x, w.taskTargetX);
     bob = Math.sin(w.walkPhase * 1.4) * -1.5;
   }
 
@@ -890,12 +1214,12 @@ function drawWaitress(c: CanvasRenderingContext2D, state: GameState, rc: RenderC
   c.ellipse(0, -2, 24, 8, 0, 0, Math.PI * 2);
   c.fill();
 
-  drawCharacterFrame(c, ch.id, animName, frameIdx, 0, bob, drawH, flipX);
+  drawCharacterFrame(c, ch.id, animName, frameIdx, 0, bob, drawH, flipX, transform);
 
   if (w.hands.length > 0 && animName !== 'walk_n') {
     const ox = animName === 'serve' ? 0 : w.dir.includes('E') ? 26 : w.dir.includes('W') ? -26 : 22;
     const oy = animName === 'serve' ? -56 : -62;
-    drawHeldTray(c, w.hands, ox, oy, 0.96, bob);
+    drawHeldTray(c, w.hands, ox, oy, 0.96, bob, hideHandIndex);
   }
 
   if (w.taskTimer > 0 && w.taskDuration > 0) {

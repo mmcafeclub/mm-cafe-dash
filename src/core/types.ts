@@ -1,5 +1,7 @@
 export type CharacterId = 'hanna' | 'iris' | 'wai';
 
+export type ChefsTouchMode = 'accent' | 'classic';
+
 export type TableColor = 'crimson' | 'plum' | 'gold' | 'sage';
 
 export type DishCourse = 'main' | 'extra';
@@ -62,6 +64,7 @@ export interface CharacterConfig {
   name: string;
   displayName: string;
   roleTag: string;
+  tacticHint: string;
   accent: string;
   accentLight: string;
   accentDark: string;
@@ -309,6 +312,47 @@ export interface ShiftMetrics {
   colorMissesWhenMatchAvailable: number;
   specialReadyUnusedSeconds: number;
   missedTablesidePrompts: number;
+  signatureServesTotal: number;
+  accentPromptsOffered: number;
+  accentHits: number;
+  accentPerfects: number;
+  pairAccentsOffered: number;
+  controlInterruptions: number;
+  doubleServesCount: number;
+  hannaExpressStreakSaves: number;
+  irisCharmActivations: number;
+  irisCharmChecks: number;
+  irisCharmBonusTips: number;
+  waiRescues: number;
+  waiHeartsRestored: number;
+  waiPerfectCareChecks: number;
+  waiPerfectCareBonus: number;
+}
+
+export interface TableFlourish {
+  id: number;
+  tableId: number;
+  dishId: DishId;
+  flairType: SignatureFlair;
+  x: number;
+  y: number;
+  elapsed: number;
+  duration: number;
+  accented: boolean;
+}
+
+export interface TableAccentState {
+  id: number;
+  tableId: number;
+  linkedTableIds: number[];
+  dishId: DishId;
+  flairType: SignatureFlair;
+  x: number;
+  y: number;
+  elapsed: number;
+  duration: number;
+  sweetStart: number;
+  sweetEnd: number;
 }
 
 export type ActionType =
@@ -462,6 +506,10 @@ export interface SimEvent {
     | 'tableside_open'
     | 'tableside_tap'
     | 'tableside_done'
+    | 'accent_open'
+    | 'accent_hit'
+    | 'wai_rescue'
+    | 'iris_charm_tip'
     | 'closing'
     | 'countdown'
     | 'banner'
@@ -519,6 +567,7 @@ export interface GameState {
   comboTier: number;
   lastServeTime: number;
   serveStreak: number;
+  cleanServeStreak: number;
   colorMatchStreak: number;
   colorMatches: number;
 
@@ -530,8 +579,14 @@ export interface GameState {
   peakHoursTriggered: number;
   peakHourTimer: number;
 
-  // Tableside Finishing (Signature Mechanic)
+  // Tableside Finishing (On-table accent default + classic 6-tap switch)
+  chefsTouchMode: ChefsTouchMode;
   tablesidePrompt: TablesidePromptState | null;
+  tableAccent: TableAccentState | null;
+  tableFlourishes: TableFlourish[];
+  pendingPairAccentTableIds: number[];
+  pendingPairAccentAt: number;
+  lastAccentPlayedAt: number;
   tablesidePerfects: number;
   tablesideCount: number;
 
@@ -573,6 +628,10 @@ export interface GameState {
     activePathKey: string;
     taskTimer: number;
     taskDuration: number;
+    taskTargetX: number;
+    taskTargetY: number;
+    handoffDishId: DishId | null;
+    handoffHandIndex: number;
     dustTimer: number;
   };
 
@@ -622,4 +681,5 @@ export interface GameSettings {
   bgmMuted: boolean;
   reducedShake: boolean;
   tutorialCompleted?: boolean;
+  chefsTouchMode?: ChefsTouchMode;
 }

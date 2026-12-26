@@ -73,6 +73,7 @@ export function loadSettings(): GameSettings {
     bgmMuted: false,
     reducedShake: Boolean(prefersReduced),
     tutorialCompleted: false,
+    chefsTouchMode: 'accent',
   };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -84,6 +85,7 @@ export function loadSettings(): GameSettings {
       bgmMuted: Boolean(p.bgmMuted),
       reducedShake: p.reducedShake !== undefined ? Boolean(p.reducedShake) : defaults.reducedShake,
       tutorialCompleted: Boolean(p.tutorialCompleted),
+      chefsTouchMode: p.chefsTouchMode === 'classic' ? 'classic' : 'accent',
     };
   } catch {
     return defaults;

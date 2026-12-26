@@ -49,6 +49,9 @@
   background: #DED2C4;
   color: #6B5D58;
 }
+.setting-chip-wide {
+  grid-column: 1 / -1;
+}
 
 .pause-btn-col {
   display: flex;

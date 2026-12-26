@@ -56,7 +56,7 @@ import { buildContextualCoachingTip } from './sim/coaching.ts';
 import { getComboTierInfo } from './sim/combo.ts';
 import { updateSimulation } from './sim/simulation.ts';
 import { createGameState, relayoutGameState } from './sim/state.ts';
-import { tapTablesidePrompt } from './sim/tableside.ts';
+import { tapTableAccent, tapTablesidePrompt } from './sim/tableside.ts';
 import {
   applyViewportToDOM,
   computeViewportMetrics,
@@ -71,6 +71,7 @@ const QA_MODE = params.get('qa') === '1';
 const UNLOCK_ALL = QA_MODE || params.get('unlockAll') === '1';
 const DIRECT_LEVEL = params.get('level') ? Number(params.get('level')) : null;
 const EMBED_MODE = params.get('embed') === '1';
+const TOUCH_PARAM = params.get('touch');
 
 function postToParent(type: string, payload?: Record<string, unknown>): void {
   if (!EMBED_MODE) return;
@@ -135,6 +136,7 @@ const dom = {
   heroStatBars: el('hero-stat-bars'),
   heroSuperIcon: el('hero-super-icon'),
   heroSuperName: el('hero-super-name'),
+  heroTacticHint: el('hero-tactic-hint'),
   rosterList: el('roster-list'),
   btnToStages: el<HTMLButtonElement>('btn-to-stages'),
 
@@ -209,6 +211,7 @@ const dom = {
   btnSetBgm: el<HTMLButtonElement>('btn-set-bgm'),
   btnSetSfx: el<HTMLButtonElement>('btn-set-sfx'),
   btnSetShake: el<HTMLButtonElement>('btn-set-shake'),
+  btnSetTouch: el<HTMLButtonElement>('btn-set-touch'),
   btnResume: el<HTMLButtonElement>('btn-resume'),
   btnPauseRetry: el<HTMLButtonElement>('btn-pause-retry'),
   btnPauseStages: el<HTMLButtonElement>('btn-pause-stages'),
@@ -252,6 +255,10 @@ const ctx = dom.canvas.getContext('2d')!;
 
 // App State
 let settings: GameSettings = loadSettings();
+let touchParamOverride: 'accent' | 'classic' | null =
+  TOUCH_PARAM === 'classic' ? 'classic' : TOUCH_PARAM === 'accent' ? 'accent' : null;
+const getActiveTouchMode = (): 'accent' | 'classic' =>
+  touchParamOverride ?? (settings.chefsTouchMode === 'classic' ? 'classic' : 'accent');
 sound.applySettings(settings);
 
 let viewport: ViewportMetrics = computeViewportMetrics();
@@ -349,6 +356,9 @@ function syncSettingsUI(): void {
   dom.btnSetSfx.classList.toggle('off', settings.sfxMuted);
   dom.btnSetShake.textContent = settings.reducedShake ? '〰 Shake: OFF' : '〰 Shake: ON';
   dom.btnSetShake.classList.toggle('off', settings.reducedShake);
+  const touchMode = getActiveTouchMode();
+  dom.btnSetTouch.textContent = touchMode === 'classic' ? '★ Touch: 6-TAP CLASSIC' : '★ Touch: ON-TABLE';
+  dom.btnSetTouch.classList.toggle('off', touchMode === 'classic');
 }
 
 function toggleMasterMute(): void {
@@ -450,6 +460,7 @@ function selectCharacter(charId: CharacterId, animate: boolean): void {
   dom.heroName.textContent = ch.name;
   dom.heroSuperIcon.textContent = ch.special.icon;
   dom.heroSuperName.textContent = ch.special.name;
+  dom.heroTacticHint.textContent = ch.tacticHint;
 
   dom.heroArtImg.classList.remove('enter');
   dom.heroArtImg.src = ch.heroArt;
@@ -624,7 +635,14 @@ function launchStage(levelId: number): void {
   lastTsDishId = '';
   lastTsTaps = -1;
 
-  gameState = createGameState(levelId, selectedCharId, viewport.stageW, viewport.safeInsets, QA_MODE);
+  gameState = createGameState(
+    levelId,
+    selectedCharId,
+    viewport.stageW,
+    viewport.safeInsets,
+    QA_MODE,
+    getActiveTouchMode(),
+  );
   const ch = gameState.character;
   const lv = gameState.level;
   applyCharacterTheme(ch);
@@ -698,6 +716,18 @@ function drainEvents(): void {
         break;
       case 'tableside_done':
         sound.tablesideComplete(ev.value ?? 1);
+        break;
+      case 'accent_open':
+        sound.accentOpen();
+        break;
+      case 'accent_hit':
+        sound.tablesideComplete(ev.value ?? 2);
+        break;
+      case 'wai_rescue':
+        sound.waiRescue();
+        break;
+      case 'iris_charm_tip':
+        sound.irisCharmTip();
         break;
       case 'closing':
         sound.closing();
@@ -1135,7 +1165,9 @@ dom.canvas.addEventListener('pointerdown', (ev) => {
     return;
   }
 
-  if (hit?.type === 'table') {
+  if (hit?.type === 'table_accent') {
+    tapTableAccent(gameState);
+  } else if (hit?.type === 'table') {
     const tbl = gameState.tables.find((t) => t.id === hit.id);
     if (tbl) handleTableTap(gameState, tbl, seenTips);
   } else if (hit?.type === 'kitchen_window') {
@@ -1270,6 +1302,20 @@ dom.btnSetShake.addEventListener('click', () => {
   syncSettingsUI();
   sound.click();
 });
+dom.btnSetTouch.addEventListener('click', () => {
+  const nextMode = getActiveTouchMode() === 'classic' ? 'accent' : 'classic';
+  touchParamOverride = null;
+  settings.chefsTouchMode = nextMode;
+  if (gameState) {
+    gameState.chefsTouchMode = nextMode;
+    gameState.tablesidePrompt = null;
+    gameState.tableAccent = null;
+    gameState.pendingPairAccentTableIds = [];
+    dom.tsOverlay.classList.add('hidden');
+  }
+  syncSettingsUI();
+  sound.click();
+});
 
 dom.btnToStages.addEventListener('click', () => {
   sound.unlock();
@@ -1370,6 +1416,8 @@ window.addEventListener('keydown', (ev) => {
       dom.btnTapStart.click();
     } else if (activeScreen === 'play' && gameState) {
       if (gameState.tablesidePrompt) tapTablesidePrompt(gameState);
+      else if (gameState.specialCharge >= 100 && gameState.specialTimer <= 0) triggerSuper(gameState);
+      else if (gameState.tableAccent) tapTableAccent(gameState);
       else triggerSuper(gameState);
       drainEvents();
     }

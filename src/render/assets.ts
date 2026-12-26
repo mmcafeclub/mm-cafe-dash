@@ -1,8 +1,32 @@
-import { ATLAS_MANIFEST } from '../core/atlasManifest.ts';
+import { ATLAS_MANIFEST, type AdditiveAtlasSheet } from '../core/atlasManifest.ts';
 import { CHARACTERS, CHARACTER_MAP } from '../core/config.ts';
 import type { CharacterId } from '../core/types.ts';
 
+export interface CharacterDrawTransform {
+  scaleX?: number;
+  scaleY?: number;
+  leanRad?: number;
+  offsetX?: number;
+  offsetY?: number;
+}
+
+export interface ResolvedAnimation {
+  source: 'additive' | 'base' | 'fallback';
+  sheetId?: string;
+  image: HTMLImageElement | null;
+  cols: number;
+  cell: { w: number; h: number; footX: number; footY: number };
+  frames: number[];
+  resolvedAnimName: string;
+}
+
+interface LoadedAdditiveEntry {
+  sheet: AdditiveAtlasSheet;
+  image: HTMLImageElement;
+}
+
 const atlases = new Map<string, HTMLImageElement>();
+const additiveSheets = new Map<CharacterId, LoadedAdditiveEntry[]>();
 const heroes = new Map<string, HTMLImageElement>();
 const busts = new Map<string, HTMLImageElement>();
 
@@ -41,8 +65,82 @@ async function loadWithFallback(primary: string, fallback: string): Promise<HTML
   return loadImageWithTimeout(fallback, 5000);
 }
 
+export function registerAdditiveSheet(
+  charId: CharacterId,
+  sheet: AdditiveAtlasSheet,
+  image: HTMLImageElement,
+): void {
+  const existing = additiveSheets.get(charId) ?? [];
+  const next = existing.filter((entry) => entry.sheet.id !== sheet.id);
+  next.unshift({ sheet, image });
+  additiveSheets.set(charId, next);
+}
+
+export function clearAdditiveSheets(charId?: CharacterId): void {
+  if (charId) additiveSheets.delete(charId);
+  else additiveSheets.clear();
+}
+
+export function resolveCharacterAnimation(charId: CharacterId, animName: string): ResolvedAnimation | null {
+  const meta = ATLAS_MANIFEST.characters[charId];
+  if (!meta) return null;
+
+  // 1. Check loaded additive sheets first (newest overrides older).
+  const loadedAdditives = additiveSheets.get(charId) ?? [];
+  for (const entry of loadedAdditives) {
+    const frames = entry.sheet.anims[animName];
+    if (frames && frames.length > 0) {
+      return {
+        source: 'additive',
+        sheetId: entry.sheet.id,
+        image: entry.image,
+        cols: entry.sheet.cols,
+        cell: entry.sheet.cell,
+        frames,
+        resolvedAnimName: animName,
+      };
+    }
+  }
+
+  // 2. Check base 25-cell manifest directly.
+  const baseImg = atlases.get(charId) ?? null;
+  if (meta.anims[animName]?.length) {
+    return {
+      source: 'base',
+      image: baseImg,
+      cols: meta.cols,
+      cell: ATLAS_MANIFEST.cell,
+      frames: meta.anims[animName],
+      resolvedAnimName: animName,
+    };
+  }
+
+  // 3. Fall back via semantic alias map -> base frame -> idle_front/walk_s.
+  const aliasTarget = meta.fallbackAnims?.[animName];
+  if (aliasTarget && meta.anims[aliasTarget]?.length) {
+    return {
+      source: 'fallback',
+      image: baseImg,
+      cols: meta.cols,
+      cell: ATLAS_MANIFEST.cell,
+      frames: meta.anims[aliasTarget],
+      resolvedAnimName: aliasTarget,
+    };
+  }
+
+  const defaultName = meta.anims.idle_front?.length ? 'idle_front' : 'walk_s';
+  return {
+    source: 'fallback',
+    image: baseImg,
+    cols: meta.cols,
+    cell: ATLAS_MANIFEST.cell,
+    frames: meta.anims[defaultName] ?? [0],
+    resolvedAnimName: defaultName,
+  };
+}
+
 /**
- * Preload character atlases, heroes, and busts with real progress reporting.
+ * Preload character atlases, heroes, busts, and any configured additive sheets.
  * Never throws or blocks forever — safe timeouts + vector fallbacks protect gameplay!
  */
 export async function preloadAllAssets(onProgress?: (pct: number) => void): Promise<void> {
@@ -54,6 +152,14 @@ export async function preloadAllAssets(onProgress?: (pct: number) => void): Prom
         const img = await loadWithFallback(entry.image, entry.imagePng);
         if (img) atlases.set(ch.id, img);
       });
+      for (const sheet of entry.additiveSheets ?? []) {
+        jobs.push(async () => {
+          const img = sheet.imagePng
+            ? await loadWithFallback(sheet.image, sheet.imagePng)
+            : await loadImageWithTimeout(sheet.image, 6000);
+          if (img) registerAdditiveSheet(ch.id, sheet, img);
+        });
+      }
     }
     jobs.push(async () => {
       const img = await loadWithFallback(ch.heroArt, ch.heroArtPng);
@@ -95,16 +201,19 @@ export function drawCharacterFrame(
   y: number,
   drawH: number,
   flipX = false,
+  transform?: CharacterDrawTransform,
 ): boolean {
-  const img = atlases.get(charId);
-  const meta = ATLAS_MANIFEST.characters[charId];
-  const cell = ATLAS_MANIFEST.cell;
+  const resolved = resolveCharacterAnimation(charId, animName);
 
-  if (!img || !meta) {
+  if (!resolved || !resolved.image) {
     // Graceful stylized vector fallback if atlas hasn't finished decoding
     const ch = CHARACTER_MAP[charId];
     ctx.save();
-    ctx.translate(x, y);
+    ctx.translate(x + (transform?.offsetX ?? 0), y + (transform?.offsetY ?? 0));
+    if (transform?.leanRad) ctx.rotate(transform.leanRad);
+    if (transform?.scaleX !== undefined || transform?.scaleY !== undefined) {
+      ctx.scale(transform?.scaleX ?? 1, transform?.scaleY ?? 1);
+    }
     ctx.fillStyle = ch.accent;
     ctx.strokeStyle = '#1C1719';
     ctx.lineWidth = 2.5;
@@ -125,10 +234,10 @@ export function drawCharacterFrame(
     return false;
   }
 
-  const frames = meta.anims[animName] ?? meta.anims.idle_front ?? meta.anims.walk_s ?? [0];
+  const { image: img, cols, cell, frames } = resolved;
   const frameIdx = frames[Math.abs(Math.floor(frameOffset)) % frames.length];
-  const col = frameIdx % meta.cols;
-  const row = Math.floor(frameIdx / meta.cols);
+  const col = frameIdx % cols;
+  const row = Math.floor(frameIdx / cols);
 
   const scale = drawH / cell.h;
   const drawW = cell.w * scale;
@@ -136,7 +245,11 @@ export function drawCharacterFrame(
   const footY = cell.footY * scale;
 
   ctx.save();
-  ctx.translate(x, y);
+  ctx.translate(x + (transform?.offsetX ?? 0), y + (transform?.offsetY ?? 0));
+  if (transform?.leanRad) ctx.rotate(transform.leanRad);
+  if (transform?.scaleX !== undefined || transform?.scaleY !== undefined) {
+    ctx.scale(transform?.scaleX ?? 1, transform?.scaleY ?? 1);
+  }
   if (flipX) ctx.scale(-1, 1);
   ctx.drawImage(img, col * cell.w, row * cell.h, cell.w, cell.h, -footX, -footY, drawW, drawH);
   ctx.restore();

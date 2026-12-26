@@ -1,9 +1,22 @@
+export interface AdditiveAtlasSheet {
+  id: string;
+  image: string;
+  imagePng?: string;
+  cols: number;
+  cell: { w: number; h: number; footX: number; footY: number };
+  anims: Record<string, number[]>;
+}
+
 export interface AtlasCharacterMeta {
   image: string;
   imagePng: string;
   cols: number;
   count: number;
   anims: Record<string, number[]>;
+  /** Optional future additive sheets (e.g. multi-frame handoff, Stage acts, Cheki poses). */
+  additiveSheets?: AdditiveAtlasSheet[];
+  /** Maps semantic animation aliases to shipped 25-cell frames when additive sheets are absent. */
+  fallbackAnims?: Record<string, string>;
 }
 
 export interface AtlasManifest {
@@ -29,6 +42,19 @@ const SHARED_ANIMS: Record<string, number[]> = {
   present: [24],
 };
 
+const SHARED_FALLBACK_ANIMS: Record<string, string> = {
+  serve_anticipate: 'serve',
+  serve_contact: 'reach',
+  serve_recover: 'present',
+  order_anticipate: 'order_think',
+  order_contact: 'order_write',
+  check_anticipate: 'present',
+  check_contact: 'bow',
+  bus_contact: 'wipe',
+  stage_sing: 'cheer',
+  cheki_pose: 'present',
+};
+
 export const ATLAS_MANIFEST: AtlasManifest = {
   cell: { w: 208, h: 240, footX: 104, footY: 236 },
   characters: {
@@ -38,6 +64,8 @@ export const ATLAS_MANIFEST: AtlasManifest = {
       cols: 8,
       count: 25,
       anims: SHARED_ANIMS,
+      additiveSheets: [],
+      fallbackAnims: SHARED_FALLBACK_ANIMS,
     },
     iris: {
       image: 'assets/atlas/iris.webp',
@@ -45,6 +73,8 @@ export const ATLAS_MANIFEST: AtlasManifest = {
       cols: 8,
       count: 25,
       anims: SHARED_ANIMS,
+      additiveSheets: [],
+      fallbackAnims: SHARED_FALLBACK_ANIMS,
     },
     wai: {
       image: 'assets/atlas/wai.webp',
@@ -52,6 +82,8 @@ export const ATLAS_MANIFEST: AtlasManifest = {
       cols: 8,
       count: 25,
       anims: SHARED_ANIMS,
+      additiveSheets: [],
+      fallbackAnims: SHARED_FALLBACK_ANIMS,
     },
   },
 };

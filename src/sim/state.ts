@@ -1,5 +1,5 @@
 import { CHARACTER_MAP, LEVEL_MAP, RULES } from '../core/config.ts';
-import type { CharacterId, GameState, SafeInsets, TableState, VenueLayout } from '../core/types.ts';
+import type { CharacterId, ChefsTouchMode, GameState, SafeInsets, TableState, VenueLayout } from '../core/types.ts';
 import { computeVenueLayout } from '../core/venue.ts';
 
 let uidCounter = 1;
@@ -13,6 +13,7 @@ export function createGameState(
   stageW = 1280,
   safeInsets: SafeInsets = { top: 0, right: 0, bottom: 0, left: 0 },
   qaMode = false,
+  chefsTouchMode: ChefsTouchMode = 'accent',
 ): GameState {
   const ch = CHARACTER_MAP[charId];
   const lv = LEVEL_MAP[levelId] ?? LEVEL_MAP[1];
@@ -70,6 +71,7 @@ export function createGameState(
     comboTier: 0,
     lastServeTime: -999,
     serveStreak: 0,
+    cleanServeStreak: 0,
     colorMatchStreak: 0,
     colorMatches: 0,
 
@@ -80,7 +82,13 @@ export function createGameState(
     peakHoursTriggered: 0,
     peakHourTimer: 0,
 
+    chefsTouchMode,
     tablesidePrompt: null,
+    tableAccent: null,
+    tableFlourishes: [],
+    pendingPairAccentTableIds: [],
+    pendingPairAccentAt: -999,
+    lastAccentPlayedAt: -999,
     tablesidePerfects: 0,
     tablesideCount: 0,
 
@@ -119,6 +127,10 @@ export function createGameState(
       activePathKey: '',
       taskTimer: 0,
       taskDuration: 0,
+      taskTargetX: layout.spawn.x,
+      taskTargetY: layout.spawn.y,
+      handoffDishId: null,
+      handoffHandIndex: -1,
       dustTimer: 0,
     },
 
@@ -145,6 +157,21 @@ export function createGameState(
       colorMissesWhenMatchAvailable: 0,
       specialReadyUnusedSeconds: 0,
       missedTablesidePrompts: 0,
+      signatureServesTotal: 0,
+      accentPromptsOffered: 0,
+      accentHits: 0,
+      accentPerfects: 0,
+      pairAccentsOffered: 0,
+      controlInterruptions: 0,
+      doubleServesCount: 0,
+      hannaExpressStreakSaves: 0,
+      irisCharmActivations: 0,
+      irisCharmChecks: 0,
+      irisCharmBonusTips: 0,
+      waiRescues: 0,
+      waiHeartsRestored: 0,
+      waiPerfectCareChecks: 0,
+      waiPerfectCareBonus: 0,
     },
     particles: [],
     confetti: [],
@@ -171,6 +198,21 @@ export function relayoutGameState(state: GameState, newLayout: VenueLayout): voi
     tbl.h = cfg.h;
     tbl.chairs = cfg.chairs;
     tbl.stand = cfg.stand;
+  }
+
+  if (state.tableAccent) {
+    const tbl = state.tables.find((t) => t.id === state.tableAccent!.tableId);
+    if (tbl) {
+      state.tableAccent.x = tbl.x;
+      state.tableAccent.y = tbl.y - 6;
+    }
+  }
+  for (const fl of state.tableFlourishes) {
+    const tbl = state.tables.find((t) => t.id === fl.tableId);
+    if (tbl) {
+      fl.x = tbl.x;
+      fl.y = tbl.y - 3;
+    }
   }
 
   state.queue.forEach((g, idx) => {
@@ -222,4 +264,24 @@ export function relayoutGameState(state: GameState, newLayout: VenueLayout): voi
   };
   refreshAction(state.waitress.currentAction);
   state.waitress.actionQueue.forEach(refreshAction);
+
+  const cur = state.waitress.currentAction;
+  if (cur && state.waitress.taskTimer > 0) {
+    if (cur.type === 'pickup_food' && typeof cur.targetId === 'number') {
+      const win = newLayout.kitchen.windows[cur.targetId];
+      if (win) {
+        state.waitress.taskTargetX = win.x;
+        state.waitress.taskTargetY = win.y;
+      }
+    } else if (cur.type === 'drop_dishes') {
+      state.waitress.taskTargetX = newLayout.dishDrop.x + newLayout.dishDrop.w / 2;
+      state.waitress.taskTargetY = newLayout.dishDrop.y + newLayout.dishDrop.h / 2;
+    } else if (typeof cur.targetId === 'number') {
+      const tbl = state.tables.find((t) => t.id === cur.targetId);
+      if (tbl) {
+        state.waitress.taskTargetX = tbl.x;
+        state.waitress.taskTargetY = tbl.y;
+      }
+    }
+  }
 }
