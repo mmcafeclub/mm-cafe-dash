@@ -172,6 +172,10 @@ export interface LevelConfig {
   firstArrival: number;
   maxQueue: number;
   drainScale: number;
+  tableSpillChance: number;
+  maxActiveTableSpills: number;
+  floorSpillMaxPerShift: number;
+  floorSpillChancePerMin: number;
   weights: Partial<Record<GuestTypeId, number>>;
   mains: DishId[];
   extras: DishId[];
@@ -237,6 +241,7 @@ export interface VenueLayout {
     h: number;
     stand: { x: number; y: number };
   };
+  floorSpillAnchors: Array<{ x: number; y: number; stand: { x: number; y: number } }>;
   spawn: { x: number; y: number };
   tables: TableConfig[];
   hasBooth: boolean;
@@ -253,6 +258,53 @@ export type TableStateKind =
   | 'ready_reorder'
   | 'ready_check'
   | 'dirty';
+
+export interface TableSpillState {
+  progress: number;
+  timer: number;
+  maxTimer: number;
+  kind: 'coffee' | 'sauce' | 'drink';
+}
+
+export interface FloorSpill {
+  id: number;
+  anchorIndex: number;
+  x: number;
+  y: number;
+  stand: { x: number; y: number };
+  cleanProgress: number;
+  lifeLeft: number;
+  maxLife: number;
+  kind: 'coffee' | 'syrup' | 'tea';
+}
+
+export type CleanTargetKind = 'table_dirty' | 'table_spill' | 'floor_spill';
+
+export interface ActiveHoldTarget {
+  kind: CleanTargetKind;
+  targetId: number;
+}
+
+export interface CleaningState {
+  kind: CleanTargetKind;
+  targetId: number;
+  active: boolean;
+  animPhase: number;
+  scrubSfxTimer: number;
+}
+
+export interface OrderDialogSeat {
+  seatIdx: number;
+  required: boolean;
+  tapped: boolean;
+  previewDishId: DishId;
+}
+
+export interface OrderDialogState {
+  tableId: number;
+  isReorder: boolean;
+  seats: OrderDialogSeat[];
+}
 
 export interface TableState extends TableConfig {
   state: TableStateKind;
@@ -272,6 +324,12 @@ export interface TableState extends TableConfig {
   flairTipMult: number;
   flairQuality: 'none' | 'good' | 'great' | 'perfect';
   reactionTimer: number;
+  cleanProgress: number;
+  spill: TableSpillState | null;
+  hadSpillThisVisit: boolean;
+  spillPenaltyApplied: boolean;
+  orderedSeatIndices: number[];
+  reorderSeatIndices: number[];
 }
 
 export interface HandItem {
@@ -280,13 +338,6 @@ export interface HandItem {
   tableId: number;
   isReorder?: boolean;
   orphaned?: boolean;
-}
-
-export interface PlannedTraySlot {
-  kind: 'food' | 'dirty';
-  itemId: DishId | 'dirty';
-  tableId: number;
-  stepIndex: number;
 }
 
 export interface TapRipple {
@@ -327,6 +378,13 @@ export interface ShiftMetrics {
   waiHeartsRestored: number;
   waiPerfectCareChecks: number;
   waiPerfectCareBonus: number;
+  tableSpillsCleaned: number;
+  tableSpillsMissed: number;
+  floorSpillsCleaned: number;
+  floorSpillsMissed: number;
+  floorSlips: number;
+  multiGuestOrdersCompleted: number;
+  midWalkRedirects: number;
 }
 
 export interface TableFlourish {
@@ -361,6 +419,8 @@ export type ActionType =
   | 'serve_food'
   | 'collect_check'
   | 'bus_table'
+  | 'clean_table_spill'
+  | 'clean_floor_spill'
   | 'drop_dishes';
 
 export interface ActionItem {
@@ -489,6 +549,7 @@ export interface SimEvent {
     | 'color_match'
     | 'perfect_host'
     | 'order'
+    | 'order_seat_tap'
     | 'ready'
     | 'pickup'
     | 'serve'
@@ -497,6 +558,10 @@ export interface SimEvent {
     | 'coin'
     | 'bus'
     | 'dump'
+    | 'scrub_tick'
+    | 'clean_done'
+    | 'spill_spawn'
+    | 'slip'
     | 'angry'
     | 'star_pop'
     | 'special'
@@ -534,8 +599,8 @@ export interface SeenTips {
   check: boolean;
   clear: boolean;
   drop: boolean;
-  doublePickup: boolean;
-  doubleReturn: boolean;
+  holdClean: boolean;
+  multiOrder: boolean;
   skipped: boolean;
 }
 
@@ -590,6 +655,13 @@ export interface GameState {
   tablesidePerfects: number;
   tablesideCount: number;
 
+  // Build B.5: Hold-to-clean, Order Dialog & Spills
+  activeHoldTarget: ActiveHoldTarget | null;
+  orderDialog: OrderDialogState | null;
+  floorSpills: FloorSpill[];
+  floorSpillsSpawnedCount: number;
+  floorSpillCooldown: number;
+
   // Character Super
   specialCharge: number;
   specialTimer: number;
@@ -622,7 +694,6 @@ export interface GameState {
     poseAnim: string | null;
     speech: { text: string; timer: number } | null;
     hands: HandItem[];
-    actionQueue: ActionItem[];
     currentAction: ActionItem | null;
     activePath: Array<{ x: number; y: number }>;
     activePathKey: string;
@@ -632,6 +703,9 @@ export interface GameState {
     taskTargetY: number;
     handoffDishId: DishId | null;
     handoffHandIndex: number;
+    cleaning: CleaningState | null;
+    slipTimer: number;
+    slipImmunityTimer: number;
     dustTimer: number;
   };
 

@@ -85,8 +85,11 @@ export function triggerFever(state: GameState): void {
 }
 
 export function updateComboAndFever(state: GameState, dt: number): void {
-  // Pause combo decay while tableside finishing prompt is active
-  if (!state.tablesidePrompt && state.comboCount > 0) {
+  // Pause combo decay while tableside prompt, order dialog, or active hold-to-clean is running
+  const pausedByInteraction = Boolean(
+    state.tablesidePrompt || state.orderDialog || state.waitress.cleaning?.active,
+  );
+  if (!pausedByInteraction && state.comboCount > 0) {
     state.comboTimer -= dt;
     if (state.comboTimer <= 0) {
       state.comboCount = 0;

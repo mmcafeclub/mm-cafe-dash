@@ -32,6 +32,7 @@ import { computeVenueLayout } from './core/venue.ts';
 import { drawCharacterFrame, preloadAllAssets } from './render/assets.ts';
 import { drawDishIcon } from './render/dishes.ts';
 import { invalidateEnvironmentCache } from './render/environment.ts';
+import { drawGuestAvatar } from './render/guests.ts';
 import { hitTestScene, renderGameScene, type HitTarget } from './render/renderer.ts';
 import { fetchTop10, submitScore } from './services/leaderboard.ts';
 import {
@@ -42,15 +43,16 @@ import {
   saveSettings,
 } from './services/storage.ts';
 import {
-  cancelQueuedAction,
+  closeOrderDialog,
   handleDishDropTap,
+  handleFloorSpillTap,
   handlePassWindowTap,
   handleTableTap,
   handleTraySlotTap,
   seatGroupAtTable,
-  simulateActionPlan,
+  setActiveHoldTarget,
+  tapOrderDialogSeat,
   triggerSuper,
-  undoLastAction,
 } from './sim/actions.ts';
 import { buildContextualCoachingTip } from './sim/coaching.ts';
 import { getComboTierInfo } from './sim/combo.ts';
@@ -173,13 +175,18 @@ const dom = {
   hudHearts: el('hud-hearts'),
   btnHudMute: el<HTMLButtonElement>('btn-hud-mute'),
   btnHudPause: el<HTMLButtonElement>('btn-hud-pause'),
-  btnUndo: el<HTMLButtonElement>('btn-undo'),
-  undoCount: el('undo-count'),
   traySlots: [el<HTMLButtonElement>('tray-slot-0'), el<HTMLButtonElement>('tray-slot-1')],
   btnSuper: el<HTMLButtonElement>('btn-super'),
   superRingArc: el<SVGCircleElement>('super-ring-arc'),
   superOrbIcon: el('super-orb-icon'),
   superOrbPct: el('super-orb-pct'),
+
+  // Floating Multi-Guest Order Dialog
+  orderDialog: el('order-dialog'),
+  orderDialogTitle: el('order-dialog-title'),
+  orderDialogSub: el('order-dialog-sub'),
+  btnOrderClose: el<HTMLButtonElement>('btn-order-close'),
+  orderDialogLayout: el('order-dialog-layout'),
 
   // Tableside Finishing Overlay
   tsOverlay: el('tableside-overlay'),
@@ -277,6 +284,8 @@ let draggingQueueId: number | null = null;
 let dragPos = { x: 0, y: 0 };
 let pointerDownPos = { x: 0, y: 0 };
 let pointerMovedEnough = false;
+let holdPointerId: number | null = null;
+let holdOrigin = { x: 0, y: 0 };
 
 const seenTips: SeenTips = {
   seat: false,
@@ -286,8 +295,8 @@ const seenTips: SeenTips = {
   check: false,
   clear: false,
   drop: false,
-  doublePickup: false,
-  doubleReturn: false,
+  holdClean: false,
+  multiOrder: false,
   skipped: Boolean(settings.tutorialCompleted),
 };
 
@@ -299,6 +308,7 @@ let resultTimers: number[] = [];
 // Diff signatures to eliminate per-frame DOM churn
 let lastHeartsSig = '';
 let lastTraySig = '';
+let lastOrderDialogSig = '';
 let lastScoreStr = '';
 let lastTimerStr = '';
 let lastTsDishId = '';
@@ -388,6 +398,7 @@ function showScreen(name: ScreenName): void {
   dom.overlayPause.classList.add('hidden');
   dom.overlayResults.classList.add('hidden');
   dom.tsOverlay.classList.add('hidden');
+  dom.orderDialog.classList.add('hidden');
   dom.preshiftPill.classList.add('hidden');
   dom.coachPill.classList.add('hidden');
   if (name === 'stages') buildStageMap();
@@ -519,7 +530,7 @@ function buildStageMap(): void {
   for (const lv of LEVELS) {
     const earned = prog.stars[String(lv.id)] ?? 0;
     totalStars += earned;
-    if (earned === 0 && firstUnclear === null && isLevelUnlocked(lv.id, prog, UNLOCK_ALL)) {
+    if (earned < RULES.unlockMinStars && firstUnclear === null && isLevelUnlocked(lv.id, prog, UNLOCK_ALL)) {
       firstUnclear = lv.id;
     }
   }
@@ -552,7 +563,7 @@ function buildStageMap(): void {
       ${
         unlocked
           ? `<div class="stage-stars">${[1, 2, 3, 4, 5].map((i) => `<span class="stage-star${i <= earned ? ' on' : ''}">★</span>`).join('')}</div>`
-          : '<div class="stage-lock-pill">🔒 CLEAR PREV</div>'
+          : '<div class="stage-lock-pill">🔒 3★ PREV</div>'
       }
     `;
 
@@ -623,13 +634,23 @@ function showCutin(kicker: string, headline: string): void {
   cutinTimeout = window.setTimeout(() => dom.superCutin.classList.add('hidden'), 740);
 }
 
+function releaseActiveHold(pointerId?: number): void {
+  if (pointerId !== undefined && holdPointerId !== null && pointerId !== holdPointerId) return;
+  holdPointerId = null;
+  if (gameState && gameState.activeHoldTarget) {
+    setActiveHoldTarget(gameState, null);
+  }
+}
+
 function launchStage(levelId: number): void {
   sound.unlock();
   sound.confirm();
   clearResultTimers();
+  releaseActiveHold();
   selectedLevelId = levelId;
   lastHeartsSig = '';
   lastTraySig = '';
+  lastOrderDialogSig = '';
   lastScoreStr = '';
   lastTimerStr = '';
   lastTsDishId = '';
@@ -663,7 +684,7 @@ function launchStage(levelId: number): void {
   showScreen('play');
   dom.preshiftPill.classList.remove('hidden');
   updateHUD(true);
-  sound.startBgm(120 + Math.min(20, (lv.id - 1) * 2.5));
+  sound.startBgm(114 + Math.min(18, (lv.id - 1) * 2.2));
 }
 
 function drainEvents(): void {
@@ -681,6 +702,7 @@ function drainEvents(): void {
       case 'color_match': sound.colorMatch(); break;
       case 'perfect_host': sound.perfectHost(); break;
       case 'order': sound.order(); break;
+      case 'order_seat_tap': sound.orderSeatTap(ev.value ?? 0); break;
       case 'ready': sound.ready(); break;
       case 'pickup': sound.pickup(); break;
       case 'serve': sound.serve(ev.value ?? 1); break;
@@ -688,6 +710,10 @@ function drainEvents(): void {
       case 'reorder': sound.reorder(); break;
       case 'coin': sound.coin(); break;
       case 'bus': sound.bus(); break;
+      case 'scrub_tick': sound.scrubTick(); break;
+      case 'clean_done': sound.cleanDone(); break;
+      case 'spill_spawn': sound.spillSpawn(); break;
+      case 'slip': sound.slip(); break;
       case 'dump': sound.dump(Boolean(ev.flag)); break;
       case 'angry': sound.angry(); break;
       case 'combo_step': sound.comboStep(ev.value ?? 1.5); break;
@@ -702,7 +728,6 @@ function drainEvents(): void {
         showCutin(gameState.character.name, `${ev.text ?? gameState.character.special.name}!`);
         break;
       case 'fever_start':
-        // Reserve full-screen character cut-in exclusively for player-triggered Specials
         sound.feverStart();
         break;
       case 'peak_hour':
@@ -751,6 +776,94 @@ function formatTimer(sec: number): string {
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
+function syncOrderDialog(): void {
+  if (!gameState || !gameState.orderDialog) {
+    if (lastOrderDialogSig !== '') {
+      lastOrderDialogSig = '';
+      dom.orderDialog.classList.add('hidden');
+    }
+    return;
+  }
+  const dlg = gameState.orderDialog;
+  const tbl = gameState.tables.find((t) => t.id === dlg.tableId);
+  if (!tbl || !tbl.group) {
+    dom.orderDialog.classList.add('hidden');
+    lastOrderDialogSig = '';
+    return;
+  }
+
+  const reqSeats = dlg.seats.filter((s) => s.required);
+  const doneCount = reqSeats.filter((s) => s.tapped).length;
+  const sig = `${dlg.tableId}:${dlg.isReorder ? 'R' : 'O'}:${dlg.seats.map((s) => `${s.seatIdx}${s.required ? 'r' : 'o'}${s.tapped ? '1' : '0'}`).join(',')}`;
+  if (sig === lastOrderDialogSig) return;
+  lastOrderDialogSig = sig;
+
+  dom.orderDialog.classList.remove('hidden');
+  dom.orderDialogTitle.textContent = `TABLE ${tbl.id} · ${dlg.isReorder ? 'REORDER' : 'ORDER'}`;
+  dom.orderDialogSub.textContent = dlg.isReorder
+    ? `Tap waving guest${reqSeats.length > 1 ? 's' : ''} (${doneCount}/${reqSeats.length})`
+    : `Tap each guest (${doneCount}/${reqSeats.length})`;
+
+  const size = tbl.group.size;
+  const layoutCls = size <= 2 ? 'layout-2' : size <= 4 ? 'layout-4' : 'layout-6';
+  dom.orderDialogLayout.className = `order-dialog-layout ${layoutCls}`;
+  dom.orderDialogLayout.innerHTML = '';
+
+  const makeSeatBtn = (seatIdx: number): HTMLButtonElement => {
+    const seat = dlg.seats[seatIdx];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `order-seat-btn${seat.tapped ? ' tapped' : seat.required ? ' required' : ' optional'}`;
+    btn.disabled = !seat.required || seat.tapped;
+    btn.setAttribute('aria-label', seat.tapped ? `Guest ${seatIdx + 1} done` : seat.required ? `Take guest ${seatIdx + 1} order` : `Guest ${seatIdx + 1} relaxing`);
+    const chipText = seat.tapped ? '✓' : seat.required ? 'TAP' : '·';
+    const labelText = seat.tapped ? 'DONE' : seat.required ? 'ORDER' : 'SET';
+    btn.innerHTML = `<span class="order-seat-chip">${chipText}</span><canvas width="56" height="56"></canvas><span class="order-seat-name">${labelText}</span>`;
+    const c = btn.querySelector('canvas')?.getContext('2d');
+    if (c && tbl.group?.members[seatIdx]) {
+      drawGuestAvatar(c, tbl.group.members[seatIdx], 28, 34, {
+        mood: seat.tapped ? 'happy' : seat.required ? 'neutral' : 'happy',
+        facing: 'front',
+        guestType: tbl.group.typeKey,
+        scale: 0.72,
+        clock: 0,
+        isVip: Boolean(tbl.group.spec.vip && seatIdx === 0),
+        isRegular: Boolean(tbl.group.spec.hasFavorite && !tbl.group.spec.impatient && seatIdx === 0),
+        isImpatient: Boolean(tbl.group.spec.impatient && seatIdx === 0),
+      });
+    }
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (!gameState) return;
+      sound.unlock();
+      tapOrderDialogSeat(gameState, seatIdx, seenTips);
+      drainEvents();
+      syncOrderDialog();
+    });
+    return btn;
+  };
+
+  const emblem = document.createElement('div');
+  emblem.className = 'order-table-emblem';
+  emblem.textContent = `T${tbl.id}`;
+
+  if (size <= 2) {
+    dom.orderDialogLayout.appendChild(makeSeatBtn(0));
+    dom.orderDialogLayout.appendChild(emblem);
+    if (size >= 2) dom.orderDialogLayout.appendChild(makeSeatBtn(1));
+  } else if (size <= 4) {
+    const topCount = Math.min(2, size);
+    for (let i = 0; i < topCount; i++) dom.orderDialogLayout.appendChild(makeSeatBtn(i));
+    dom.orderDialogLayout.appendChild(emblem);
+    for (let i = topCount; i < size; i++) dom.orderDialogLayout.appendChild(makeSeatBtn(i));
+  } else {
+    const topCount = Math.min(3, size);
+    for (let i = 0; i < topCount; i++) dom.orderDialogLayout.appendChild(makeSeatBtn(i));
+    dom.orderDialogLayout.appendChild(emblem);
+    for (let i = topCount; i < size; i++) dom.orderDialogLayout.appendChild(makeSeatBtn(i));
+  }
+}
+
 function updateHUD(force = false): void {
   if (!gameState) return;
   const lv = gameState.level;
@@ -762,7 +875,6 @@ function updateHUD(force = false): void {
   }
   const pct = Math.min(100, (gameState.score / Math.max(1, lv.stars[4])) * 100);
   dom.hudStarFill.style.width = `${pct}%`;
-  // Keep live star pins in exact sync with starsReached (including after walkout deductions!)
   for (let i = 0; i < 5; i++) {
     dom.hudPins[i].classList.toggle('lit', i < gameState.starsReached);
   }
@@ -776,7 +888,6 @@ function updateHUD(force = false): void {
   dom.hudTimerPill.classList.toggle('closing', isClosing);
   dom.hudTimerPill.classList.toggle('urgent', gameState.phase === 'playing' && gameState.timeLeft <= 15);
 
-  // Honest Combo Pill: CHAIN count separated from actual multiplier
   if (gameState.comboCount >= 2) {
     const tierInfo = getComboTierInfo(gameState.comboCount);
     dom.hudComboWrap.classList.remove('hidden');
@@ -788,7 +899,6 @@ function updateHUD(force = false): void {
     dom.hudComboWrap.classList.add('hidden');
   }
 
-  // Fever Gauge (explicitly explains PTS vs TIP bonus separately)
   const feverOn = gameState.feverTimer > 0;
   dom.hudFeverChip.classList.toggle('hidden', !feverOn);
   dom.hudFeverWrap.classList.toggle('active', feverOn);
@@ -798,13 +908,11 @@ function updateHUD(force = false): void {
     : gameState.feverCharge;
   dom.hudFeverFill.style.width = `${Math.max(0, Math.min(100, feverPct))}%`;
 
-  // Dynamic BGM energy
   sound.setBgmEnergy(
-    120 + Math.min(18, (lv.id - 1) * 2) + (gameState.timeLeft < 20 || gameState.peakHourTimer > 0 ? 12 : 0),
+    114 + Math.min(18, (lv.id - 1) * 2) + (gameState.timeLeft < 20 || gameState.peakHourTimer > 0 ? 12 : 0),
     feverOn,
   );
 
-  // Reputation hearts (diff-checked)
   const heartsSig = String(gameState.reputation);
   if (force || heartsSig !== lastHeartsSig) {
     lastHeartsSig = heartsSig;
@@ -815,56 +923,31 @@ function updateHUD(force = false): void {
     dom.hudHearts.innerHTML = html;
   }
 
-  // Thumb-sized Undo Last pill
-  const qLen = gameState.waitress.actionQueue.length;
-  const canUndoCurrent = Boolean(gameState.waitress.currentAction && gameState.waitress.taskTimer <= 0);
-  const undoableCount = qLen + (canUndoCurrent ? 1 : 0);
-  const isPlayPhase = gameState.phase === 'playing' || gameState.phase === 'closing';
-  dom.btnUndo.disabled = !isPlayPhase || undoableCount === 0;
-  dom.undoCount.textContent = String(undoableCount);
-  dom.undoCount.classList.toggle('hidden', undoableCount === 0);
-
-  // Tray Orbs: solid held items (+ spoken-for check) + outlined dashed planned pickups!
-  const plan = simulateActionPlan(gameState);
-  const heldSig = gameState.waitress.hands
-    .map((h, i) => `${h.kind}:${h.itemId}:${h.orphaned ? 1 : 0}:${plan.spokenForPhysicalIndices.has(i) ? 1 : 0}`)
+  // Tray Orbs: strictly live physically held items (direct steering — no planned previews!)
+  const traySig = gameState.waitress.hands
+    .map((h) => `${h.kind}:${h.itemId}:${h.orphaned ? 1 : 0}`)
     .join('|');
-  const plannedSig = plan.plannedPickups
-    .slice(0, Math.max(0, 2 - gameState.waitress.hands.length))
-    .map((p) => `${p.kind}:${p.itemId}:${p.stepIndex}`)
-    .join('|');
-  const traySig = `${heldSig}||${plannedSig}`;
   if (force || traySig !== lastTraySig) {
     lastTraySig = traySig;
-    const heldCount = gameState.waitress.hands.length;
     for (let i = 0; i < 2; i++) {
       const orb = dom.traySlots[i];
-      orb.classList.remove('filled', 'dirty', 'orphaned', 'planned', 'planned-dirty');
+      orb.classList.remove('filled', 'dirty', 'orphaned');
       const item = gameState.waitress.hands[i];
       if (item) {
         orb.classList.add(item.kind === 'dirty' ? 'dirty' : item.orphaned ? 'orphaned' : 'filled');
-        const spokenBadge = plan.spokenForPhysicalIndices.has(i)
-          ? '<span class="tray-spoken-badge" aria-hidden="true">✓</span>'
-          : '';
-        orb.innerHTML = `<canvas width="50" height="50"></canvas>${spokenBadge}`;
+        orb.innerHTML = '<canvas width="50" height="50"></canvas>';
         const c = orb.querySelector('canvas')?.getContext('2d');
         if (c) drawDishIcon(c, item.kind === 'dirty' ? 'dirty' : item.itemId, 25, 27, 1.05, item.kind === 'food');
       } else {
-        const planned = plan.plannedPickups[i - heldCount];
-        if (planned) {
-          orb.classList.add('planned');
-          if (planned.kind === 'dirty') orb.classList.add('planned-dirty');
-          orb.innerHTML = `<canvas width="50" height="50"></canvas><span class="tray-step-tag">+${planned.stepIndex}</span>`;
-          const c = orb.querySelector('canvas')?.getContext('2d');
-          if (c) drawDishIcon(c, planned.kind === 'dirty' ? 'dirty' : planned.itemId, 25, 27, 1.02, false);
-        } else {
-          orb.innerHTML = '<span class="tray-empty-dot"></span>';
-        }
+        orb.innerHTML = '<span class="tray-empty-dot"></span>';
       }
     }
   }
 
-  // Level 1 non-blocking double-skill coaching pill
+  // Floating Multi-Guest Order Dialog
+  syncOrderDialog();
+
+  // Level 1 non-blocking coaching pill (hold-to-clean & multi-guest orders)
   if (
     lv.id === 1 &&
     gameState.phase === 'playing' &&
@@ -872,23 +955,18 @@ function updateHUD(force = false): void {
     !settings.tutorialCompleted &&
     !seenTips.skipped
   ) {
-    if (seenTips.doublePickup && seenTips.doubleReturn) {
+    if (seenTips.holdClean && seenTips.multiOrder) {
       settings.tutorialCompleted = true;
       saveSettings(settings);
       dom.coachPill.classList.add('hidden');
-    } else if (
-      seenTips.serve &&
-      !seenTips.doublePickup &&
-      gameState.passWindows.every((pw) => pw.state === 'ready' && pw.dish !== null)
-    ) {
-      dom.coachText.textContent = 'Tap both pass windows, then both tables!';
+    } else if (!seenTips.holdClean && gameState.tables.some((t) => t.state === 'dirty')) {
+      dom.coachText.textContent = 'Press & HOLD on the dirty table to wipe it clean!';
       dom.coachPill.classList.remove('hidden');
     } else if (
-      seenTips.doublePickup &&
-      !seenTips.doubleReturn &&
-      gameState.tables.filter((t) => t.state === 'dirty').length >= 2
+      !seenTips.multiOrder &&
+      (gameState.orderDialog || gameState.tables.some((t) => t.state === 'ready_order' && (t.group?.size ?? 0) >= 2))
     ) {
-      dom.coachText.textContent = 'Clear both dirty tables together for ×2 Bonus!';
+      dom.coachText.textContent = 'Tap each guest at the table to take their order!';
       dom.coachPill.classList.remove('hidden');
     } else {
       dom.coachPill.classList.add('hidden');
@@ -943,6 +1021,7 @@ function updateHUD(force = false): void {
 function pauseGame(): void {
   if (!gameState || activeScreen !== 'play') return;
   if (gameState.phase === 'playing' || gameState.phase === 'closing' || gameState.phase === 'countdown') {
+    releaseActiveHold();
     gameState.prevPhase = gameState.phase;
     gameState.phase = 'paused';
     dom.overlayPause.classList.remove('hidden');
@@ -965,7 +1044,9 @@ function togglePause(): void {
 function openResults(cleared: boolean, stars: number): void {
   if (!gameState) return;
   sound.stopBgm();
+  releaseActiveHold();
   dom.tsOverlay.classList.add('hidden');
+  dom.orderDialog.classList.add('hidden');
   dom.preshiftPill.classList.add('hidden');
   dom.coachPill.classList.add('hidden');
   updateHUD(true);
@@ -981,15 +1062,17 @@ function openResults(cleared: boolean, stars: number): void {
     cleared,
   });
 
-  // Reserve 'M.M. PERFECTION!' strictly for clean 5-star shifts with 0 walkouts.
   dom.resultsRibbon.textContent = cleared
     ? stars === 5
       ? gameState.walkouts === 0
         ? 'M.M. PERFECTION!'
         : '5-STAR SHIFT!'
-      : 'SHIFT COMPLETE!'
-    : 'TRY AGAIN!';
-  dom.resultsRibbon.classList.toggle('fail', !cleared);
+      : 'SHIFT CLEARED!'
+    : stars > 0
+      ? 'NEED 3★ TO ADVANCE'
+      : 'TRY AGAIN!';
+  dom.resultsRibbon.classList.toggle('fail', stars === 0);
+  dom.resultsRibbon.classList.toggle('almost', !cleared && stars > 0);
   dom.resultsHeroImg.src = ch.heroArt;
   dom.resultsRankPill.textContent = STAR_TITLES[stars] ?? STAR_TITLES[0];
   dom.resServed.textContent = String(gameState.servedGuests);
@@ -1009,7 +1092,6 @@ function openResults(cleared: boolean, stars: number): void {
   const nextAvailable = cleared && lv.id < LEVELS.length;
   dom.btnNextStage.classList.toggle('hidden', !nextAvailable);
 
-  // Honest 5-milestone progress bar scaled against 5★ target
   const maxS = Math.max(1, lv.stars[4]);
   const pct5 = Math.min(100, (gameState.score / maxS) * 100);
   dom.resultsTargetFill.style.width = `${pct5}%`;
@@ -1018,9 +1100,10 @@ function openResults(cleared: boolean, stars: number): void {
     dom.resPins[i].classList.toggle('lit', i < stars);
   });
 
-  if (stars === 0) {
-    const gap = Math.max(0, lv.stars[0] - gameState.score);
-    dom.resultsTargetLabel.textContent = `${gap.toLocaleString()} PTS TO CLEAR (1★ ${lv.stars[0].toLocaleString()})`;
+  if (stars < RULES.unlockMinStars) {
+    const gate = lv.stars[RULES.unlockMinStars - 1];
+    const gap = Math.max(0, gate - gameState.score);
+    dom.resultsTargetLabel.textContent = `${gap.toLocaleString()} PTS TO ${RULES.unlockMinStars}★ ADVANCE (${gate.toLocaleString()})`;
   } else if (stars < 5) {
     const gap = Math.max(0, lv.stars[stars] - gameState.score);
     dom.resultsTargetLabel.textContent = `${gap.toLocaleString()} PTS TO ${stars + 1}★ (${lv.stars[stars].toLocaleString()})`;
@@ -1126,7 +1209,7 @@ function openLeaderboard(): void {
 }
 
 /* ========================================================================= */
-/* Pointer / Touch Input Mapping                                             */
+/* Pointer / Touch Input Mapping (Direct Steering + Continuous Hold-to-Clean)*/
 /* ========================================================================= */
 
 function getCanvasCoords(ev: PointerEvent): { x: number; y: number } {
@@ -1144,6 +1227,14 @@ dom.canvas.addEventListener('pointerdown', (ev) => {
   if (gameState.tablesidePrompt) return;
   sound.unlock();
 
+  // Tapping outside the floating order dialog closes it and immediately processes the new tap!
+  if (gameState.orderDialog) {
+    closeOrderDialog(gameState);
+    lastOrderDialogSig = '';
+    dom.orderDialog.classList.add('hidden');
+  }
+
+  releaseActiveHold();
   const pt = getCanvasCoords(ev);
   pointerDownPos = pt;
   pointerMovedEnough = false;
@@ -1159,17 +1250,34 @@ dom.canvas.addEventListener('pointerdown', (ev) => {
     return;
   }
 
-  if (hit?.type === 'waypoint' && hit.queueIndex !== undefined) {
-    cancelQueuedAction(gameState, hit.queueIndex);
-    drainEvents();
-    return;
-  }
-
-  if (hit?.type === 'table_accent') {
+  if (hit?.type === 'floor_spill') {
+    const spId = Number(hit.id);
+    if (handleFloorSpillTap(gameState, spId) && gameState.waitress.hands.length < RULES.handSlots) {
+      holdPointerId = ev.pointerId;
+      holdOrigin = pt;
+      setActiveHoldTarget(gameState, { kind: 'floor_spill', targetId: spId });
+      try { dom.canvas.setPointerCapture(ev.pointerId); } catch {}
+    }
+  } else if (hit?.type === 'table_accent') {
     tapTableAccent(gameState);
   } else if (hit?.type === 'table') {
     const tbl = gameState.tables.find((t) => t.id === hit.id);
-    if (tbl) handleTableTap(gameState, tbl, seenTips);
+    if (tbl) {
+      const ok = handleTableTap(gameState, tbl, seenTips);
+      if (ok && gameState.selectedQueueId === null && gameState.waitress.hands.length < RULES.handSlots) {
+        if (tbl.spill) {
+          holdPointerId = ev.pointerId;
+          holdOrigin = pt;
+          setActiveHoldTarget(gameState, { kind: 'table_spill', targetId: tbl.id });
+          try { dom.canvas.setPointerCapture(ev.pointerId); } catch {}
+        } else if (tbl.state === 'dirty') {
+          holdPointerId = ev.pointerId;
+          holdOrigin = pt;
+          setActiveHoldTarget(gameState, { kind: 'table_dirty', targetId: tbl.id });
+          try { dom.canvas.setPointerCapture(ev.pointerId); } catch {}
+        }
+      }
+    }
   } else if (hit?.type === 'kitchen_window') {
     handlePassWindowTap(gameState, Number(hit.id));
   } else if (hit?.type === 'dish_drop') {
@@ -1191,9 +1299,13 @@ dom.canvas.addEventListener('pointermove', (ev) => {
       pointerMovedEnough = true;
     }
   }
+  if (holdPointerId === ev.pointerId && Math.hypot(pt.x - holdOrigin.x, pt.y - holdOrigin.y) > 76) {
+    releaseActiveHold(ev.pointerId);
+  }
 });
 
 dom.canvas.addEventListener('pointerup', (ev) => {
+  releaseActiveHold(ev.pointerId);
   if (draggingQueueId === null || !gameState) return;
   const pt = getCanvasCoords(ev);
   const droppedId = draggingQueueId;
@@ -1209,15 +1321,28 @@ dom.canvas.addEventListener('pointerup', (ev) => {
   }
 });
 
-dom.canvas.addEventListener('pointercancel', () => {
+dom.canvas.addEventListener('pointercancel', (ev) => {
+  releaseActiveHold(ev.pointerId);
   draggingQueueId = null;
   pointerMovedEnough = false;
 });
 
+dom.canvas.addEventListener('lostpointercapture', (ev) => {
+  releaseActiveHold(ev.pointerId);
+});
+
+window.addEventListener('blur', () => releaseActiveHold());
+
 dom.canvas.addEventListener('contextmenu', (ev) => {
   ev.preventDefault();
   if (!gameState) return;
-  gameState.waitress.actionQueue = [];
+  releaseActiveHold();
+  if (gameState.waitress.taskTimer <= 0) {
+    gameState.waitress.currentAction = null;
+    gameState.waitress.cleaning = null;
+    gameState.waitress.activePath = [];
+    gameState.waitress.activePathKey = '';
+  }
   gameState.selectedQueueId = null;
 });
 
@@ -1339,11 +1464,13 @@ dom.btnPauseRetry.addEventListener('click', () => launchStage(selectedLevelId));
 dom.btnPauseStages.addEventListener('click', () => showScreen('stages'));
 dom.btnPauseStaff.addEventListener('click', () => showScreen('select'));
 
-dom.btnUndo.addEventListener('click', () => {
+dom.btnOrderClose.addEventListener('click', (ev) => {
+  ev.stopPropagation();
   if (!gameState) return;
-  sound.unlock();
-  undoLastAction(gameState);
-  drainEvents();
+  closeOrderDialog(gameState);
+  lastOrderDialogSig = '';
+  dom.orderDialog.classList.add('hidden');
+  sound.click();
 });
 
 dom.btnCoachSkip.addEventListener('click', () => {
@@ -1422,17 +1549,23 @@ window.addEventListener('keydown', (ev) => {
       drainEvents();
     }
   } else if (ev.code === 'Escape') {
-    if (!dom.overlayLb.classList.contains('hidden')) dom.overlayLb.classList.add('hidden');
-    else if (activeScreen === 'play') togglePause();
-  } else if ((ev.code === 'Backspace' || ev.code === 'KeyZ') && activeScreen === 'play' && gameState) {
-    ev.preventDefault();
-    undoLastAction(gameState);
-    drainEvents();
+    if (gameState?.orderDialog) {
+      closeOrderDialog(gameState);
+      lastOrderDialogSig = '';
+      dom.orderDialog.classList.add('hidden');
+    } else if (!dom.overlayLb.classList.contains('hidden')) {
+      dom.overlayLb.classList.add('hidden');
+    } else if (activeScreen === 'play') {
+      togglePause();
+    }
   }
 });
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && activeScreen === 'play') pauseGame();
+  if (document.hidden && activeScreen === 'play') {
+    releaseActiveHold();
+    pauseGame();
+  }
 });
 
 window.addEventListener('resize', handleResize);

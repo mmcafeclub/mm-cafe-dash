@@ -133,6 +133,20 @@ export function computeVenueLayout(
     ? makeBooth6(6, diningCenterX + colOffset, row2Y, 'gold')
     : makeTable4(6, diningCenterX + colOffset, row2Y, 'sage');
 
+  const midY = Math.round((row1Y + row2Y) / 2) + 8;
+  const upperY = passY + passH + 54;
+  const makeSpillAnchor = (ax: number, ay: number) => {
+    const cx = Math.max(diningLeft + 34, Math.min(diningRight - 34, ax));
+    const sx = Math.max(diningLeft + 34, Math.min(diningRight - 34, cx + 28));
+    return { x: cx, y: ay, stand: { x: sx, y: ay + 18 } };
+  };
+  const floorSpillAnchors = [
+    makeSpillAnchor(diningCenterX - Math.round(colOffset * 0.52), midY),
+    makeSpillAnchor(diningCenterX + Math.round(colOffset * 0.52), midY),
+    makeSpillAnchor(diningCenterX - Math.round(colOffset * 0.55), upperY),
+    makeSpillAnchor(diningCenterX + Math.round(colOffset * 0.55), upperY),
+  ];
+
   return {
     stageW: clampedW,
     stageH: STAGE_H,
@@ -172,6 +186,7 @@ export function computeVenueLayout(
       h: dropH,
       stand: { x: dropX + dropW / 2, y: dropY + dropH + 34 },
     },
+    floorSpillAnchors,
     spawn: { x: diningCenterX - Math.round(colOffset * 0.48), y: Math.round((row1Y + row2Y) / 2) + 8 },
     tables: [t1, t2, t3, t4, t5, t6],
     hasBooth,

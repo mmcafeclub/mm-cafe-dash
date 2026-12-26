@@ -1,4 +1,4 @@
-import { MENU } from '../core/config.ts';
+import { MENU, RULES } from '../core/config.ts';
 import type { DishId, GameState, ReadyDish } from '../core/types.ts';
 
 let kitchenUid = 1;
@@ -23,13 +23,14 @@ export function pumpKitchen(state: GameState): void {
   while (state.cookingOrders.length < maxCooks && state.kitchenQueue.length > 0) {
     const tk = state.kitchenQueue.shift()!;
     const dish = MENU[tk.itemId];
+    const cookDuration = dish.cook * RULES.cookTimeScale;
     state.cookingOrders.push({
       id: nextKitchenId(),
       itemId: tk.itemId,
       tableId: tk.tableId,
       isReorder: tk.isReorder,
-      cookDuration: dish.cook,
-      cookTimer: dish.cook,
+      cookDuration,
+      cookTimer: cookDuration,
     });
   }
   fillPassWindows(state, false);

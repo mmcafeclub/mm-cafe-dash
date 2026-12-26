@@ -1,10 +1,11 @@
 import { MENU, RULES, TABLE_COLOR_META } from '../core/config.ts';
 import type {
   ActionItem,
+  ActiveHoldTarget,
+  CleanTargetKind,
   DishId,
   GameState,
-  HandItem,
-  PlannedTraySlot,
+  OrderDialogSeat,
   SeenTips,
   TableState,
 } from '../core/types.ts';
@@ -239,213 +240,72 @@ export function shiftQueueTargets(state: GameState): void {
   });
 }
 
-interface SimHandEntry extends HandItem {
-  physicalIdx?: number;
-}
-
-export interface ActionPlanResult {
-  projectedHands: HandItem[];
-  plannedPickups: PlannedTraySlot[];
-  spokenForPhysicalIndices: Set<number>;
-}
-
-/**
- * Validates one action step against the running simulated hand & claimed-target state.
- * Mutates `simHands` and claim sets only when valid.
- */
-function stepActionValidation(
-  state: GameState,
-  act: ActionItem,
-  simHands: SimHandEntry[],
-  claims: {
-    takeOrder: Set<number>;
-    serve: Set<number>;
-    check: Set<number>;
-    bus: Set<number>;
-    pickupTickets: Set<number>;
-    pickupWindows: Set<number>;
-  },
-  onPlannedPickup?: (item: { kind: 'food' | 'dirty'; itemId: DishId | 'dirty'; tableId: number }) => void,
-  onPhysicalConsumed?: (physicalIdx: number) => void,
-): boolean {
-  if (act.type === 'take_order' && typeof act.targetId === 'number') {
-    const tbl = state.tables.find((t) => t.id === act.targetId);
-    if (!tbl || (tbl.state !== 'ready_order' && tbl.state !== 'ready_reorder') || claims.takeOrder.has(tbl.id)) {
-      return false;
-    }
-    claims.takeOrder.add(tbl.id);
-    return true;
-  }
-
-  if (act.type === 'pickup_food' && typeof act.targetId === 'number') {
-    const win = state.passWindows[act.targetId];
-    if (!win || win.state !== 'ready' || !win.dish) return false;
-    // Bind pickup strictly to the dish ticket ID so overflow slides or walkouts never hijack it.
-    if (act.dishTicketId !== undefined && win.dish.id !== act.dishTicketId) return false;
-    if (claims.pickupTickets.has(win.dish.id) || claims.pickupWindows.has(act.targetId)) return false;
-    if (simHands.length >= RULES.handSlots) return false;
-    claims.pickupTickets.add(win.dish.id);
-    claims.pickupWindows.add(act.targetId);
-    simHands.push({
-      kind: 'food',
-      itemId: win.dish.itemId,
-      tableId: win.dish.tableId,
-      isReorder: win.dish.isReorder,
-    });
-    onPlannedPickup?.({ kind: 'food', itemId: win.dish.itemId, tableId: win.dish.tableId });
-    return true;
-  }
-
-  if (act.type === 'serve_food' && typeof act.targetId === 'number') {
-    const tbl = state.tables.find((t) => t.id === act.targetId);
-    if (!tbl || tbl.state !== 'waiting_food' || !tbl.orderItemId || claims.serve.has(tbl.id)) {
-      return false;
-    }
-    // Prefer exact table ticket match first, then any matching dish.
-    let idx = simHands.findIndex(
-      (h) => h.kind === 'food' && h.itemId === tbl.orderItemId && h.tableId === tbl.id && !h.orphaned,
-    );
-    if (idx === -1) {
-      idx = simHands.findIndex((h) => h.kind === 'food' && h.itemId === tbl.orderItemId);
-    }
-    if (idx === -1) return false;
-    const [used] = simHands.splice(idx, 1);
-    if (used.physicalIdx !== undefined) onPhysicalConsumed?.(used.physicalIdx);
-    claims.serve.add(tbl.id);
-    return true;
-  }
-
-  if (act.type === 'collect_check' && typeof act.targetId === 'number') {
-    const tbl = state.tables.find((t) => t.id === act.targetId);
-    if (!tbl || tbl.state !== 'ready_check' || claims.check.has(tbl.id)) return false;
-    claims.check.add(tbl.id);
-    return true;
-  }
-
-  if (act.type === 'bus_table' && typeof act.targetId === 'number') {
-    const tbl = state.tables.find((t) => t.id === act.targetId);
-    if (!tbl || tbl.state !== 'dirty' || claims.bus.has(tbl.id)) return false;
-    if (simHands.length >= RULES.handSlots) return false;
-    claims.bus.add(tbl.id);
-    simHands.push({ kind: 'dirty', itemId: 'dirty', tableId: tbl.id });
-    onPlannedPickup?.({ kind: 'dirty', itemId: 'dirty', tableId: tbl.id });
-    return true;
-  }
-
-  if (act.type === 'drop_dishes') {
-    let removedAny = false;
-    for (let i = simHands.length - 1; i >= 0; i--) {
-      if (simHands[i].kind === 'dirty' || simHands[i].orphaned) {
-        const [removed] = simHands.splice(i, 1);
-        if (removed.physicalIdx !== undefined) onPhysicalConsumed?.(removed.physicalIdx);
-        removedAny = true;
-      }
-    }
-    return removedAny;
-  }
-
-  return false;
-}
-
-function makeEmptyClaims() {
-  return {
-    takeOrder: new Set<number>(),
-    serve: new Set<number>(),
-    check: new Set<number>(),
-    bus: new Set<number>(),
-    pickupTickets: new Set<number>(),
-    pickupWindows: new Set<number>(),
-  };
-}
-
-/**
- * Simulates waitress hands forward through `currentAction` + `actionQueue`,
- * returning future hands, outlined planned pickups, and which physically held
- * slots are already spoken for.
- */
-export function simulateActionPlan(state: GameState): ActionPlanResult {
-  const simHands: SimHandEntry[] = state.waitress.hands.map((h, i) => ({ ...h, physicalIdx: i }));
-  const plannedPickups: PlannedTraySlot[] = [];
-  const spokenForPhysicalIndices = new Set<number>();
-  const claims = makeEmptyClaims();
-
-  const actions: ActionItem[] = [];
-  if (state.waitress.currentAction) actions.push(state.waitress.currentAction);
-  for (const a of state.waitress.actionQueue) actions.push(a);
-
-  actions.forEach((act, stepIdx) => {
-    stepActionValidation(
-      state,
-      act,
-      simHands,
-      claims,
-      (pickup) => {
-        plannedPickups.push({ ...pickup, stepIndex: stepIdx + 1 });
-      },
-      (physIdx) => {
-        spokenForPhysicalIndices.add(physIdx);
-      },
-    );
-  });
-
-  return {
-    projectedHands: simHands.map(({ physicalIdx: _p, ...rest }) => rest),
-    plannedPickups,
-    spokenForPhysicalIndices,
-  };
-}
-
-export function projectHands(state: GameState): HandItem[] {
-  return simulateActionPlan(state).projectedHands;
-}
-
-/**
- * Re-validates `currentAction` and `actionQueue` against live world state.
- * Removes impossible/dependent steps (e.g., cancelled pickup's delivery or purged
- * ticket), preserves independent steps, and drops a brief SKIPPED marker on each.
- */
 export function clearHandoff(state: GameState): void {
   state.waitress.handoffDishId = null;
   state.waitress.handoffHandIndex = -1;
 }
 
-export function reconcileActionQueue(state: GameState, emitSkippedMarkers = true): ActionItem[] {
+function isActionValid(state: GameState, act: ActionItem): boolean {
   const w = state.waitress;
-  const simHands: SimHandEntry[] = w.hands.map((h, i) => ({ ...h, physicalIdx: i }));
-  const claims = makeEmptyClaims();
-  const pruned: ActionItem[] = [];
-
-  if (w.currentAction) {
-    const ok = stepActionValidation(state, w.currentAction, simHands, claims);
-    if (!ok) {
-      pruned.push(w.currentAction);
-      if (emitSkippedMarkers) {
-        addSkippedMarker(state, w.currentAction.x, w.currentAction.y, 'SKIPPED');
-      }
-      w.currentAction = null;
-      w.taskTimer = 0;
-      w.taskDuration = 0;
-      clearHandoff(state);
-      w.activePath = [];
-      w.activePathKey = '';
-      w.moving = false;
-    }
+  if (act.type === 'take_order' && typeof act.targetId === 'number') {
+    const tbl = state.tables.find((t) => t.id === act.targetId);
+    return Boolean(tbl && (tbl.state === 'ready_order' || tbl.state === 'ready_reorder'));
   }
-
-  const kept: ActionItem[] = [];
-  for (const act of w.actionQueue) {
-    const ok = stepActionValidation(state, act, simHands, claims);
-    if (ok) {
-      kept.push(act);
-    } else {
-      pruned.push(act);
-      if (emitSkippedMarkers) {
-        addSkippedMarker(state, act.x, act.y, 'SKIPPED');
-      }
-    }
+  if (act.type === 'pickup_food' && typeof act.targetId === 'number') {
+    const win = state.passWindows[act.targetId];
+    if (!win || win.state !== 'ready' || !win.dish) return false;
+    if (act.dishTicketId !== undefined && win.dish.id !== act.dishTicketId) return false;
+    return w.hands.length < RULES.handSlots;
   }
-  w.actionQueue = kept;
-  return pruned;
+  if (act.type === 'serve_food' && typeof act.targetId === 'number') {
+    const tbl = state.tables.find((t) => t.id === act.targetId);
+    if (!tbl || tbl.state !== 'waiting_food' || !tbl.orderItemId) return false;
+    return w.hands.some((h) => h.kind === 'food' && h.itemId === tbl.orderItemId);
+  }
+  if (act.type === 'collect_check' && typeof act.targetId === 'number') {
+    const tbl = state.tables.find((t) => t.id === act.targetId);
+    return Boolean(tbl && tbl.state === 'ready_check');
+  }
+  if (act.type === 'bus_table' && typeof act.targetId === 'number') {
+    const tbl = state.tables.find((t) => t.id === act.targetId);
+    return Boolean(tbl && tbl.state === 'dirty' && w.hands.length < RULES.handSlots);
+  }
+  if (act.type === 'clean_table_spill' && typeof act.targetId === 'number') {
+    const tbl = state.tables.find((t) => t.id === act.targetId);
+    return Boolean(tbl && tbl.spill !== null && w.hands.length < RULES.handSlots);
+  }
+  if (act.type === 'clean_floor_spill' && typeof act.targetId === 'number') {
+    const sp = state.floorSpills.find((s) => s.id === act.targetId);
+    return Boolean(sp && w.hands.length < RULES.handSlots);
+  }
+  if (act.type === 'drop_dishes') {
+    return w.hands.some((h) => h.kind === 'dirty' || h.orphaned);
+  }
+  return false;
+}
+
+/**
+ * Re-validates the waitress's single active destination against live world state.
+ * Clears it (with an optional SKIPPED marker) if the target vanished or became impossible.
+ */
+export function reconcileCurrentAction(state: GameState, emitSkippedMarkers = true): boolean {
+  const w = state.waitress;
+  if (!w.currentAction) return true;
+  if (isActionValid(state, w.currentAction)) return true;
+
+  if (emitSkippedMarkers) {
+    addSkippedMarker(state, w.currentAction.x, w.currentAction.y, 'SKIPPED');
+  }
+  w.currentAction = null;
+  w.cleaning = null;
+  w.taskTimer = 0;
+  w.taskDuration = 0;
+  clearHandoff(state);
+  w.activePath = [];
+  w.activePathKey = '';
+  w.moving = false;
+  state.activeHoldTarget = null;
+  return false;
 }
 
 /**
@@ -513,6 +373,12 @@ export function seatGroupAtTable(state: GameState, groupId: number, tableId: num
   tbl.flairTipMult = 1.0;
   tbl.flairQuality = 'none';
   tbl.reactionTimer = matched ? 0.45 : 0;
+  tbl.cleanProgress = 0;
+  tbl.spill = null;
+  tbl.hadSpillThisVisit = false;
+  tbl.spillPenaltyApplied = false;
+  tbl.orderedSeatIndices = [];
+  tbl.reorderSeatIndices = [];
 
   addTapRipple(state, tbl.x, tbl.y, matched ? '#E3B04B' : '#4F8A6E', Math.max(tbl.w, tbl.h) * 0.62);
 
@@ -571,69 +437,64 @@ export function seatGroupAtTable(state: GameState, groupId: number, tableId: num
   return true;
 }
 
-export function enqueueAction(state: GameState, action: Omit<ActionItem, 'uid'>): boolean {
+/**
+ * Direct-steering destination replacement.
+ * No action queue: the latest valid tap immediately pivots the waitress mid-walk.
+ * Brief contact handoffs (`taskTimer > 0`) stay protected so near-finished serves aren't aborted.
+ */
+export function setDestinationAction(state: GameState, action: Omit<ActionItem, 'uid'>): boolean {
   const w = state.waitress;
-  if (w.actionQueue.length >= RULES.maxQueuedActions) {
-    softDeny(state, action.x, action.y - 24, 'Queue Full');
-    return false;
-  }
-  const last = w.actionQueue[w.actionQueue.length - 1] ?? w.currentAction;
+  if (state.orderDialog) return false;
+  if (w.taskTimer > 0) return false;
+
+  const cur = w.currentAction;
   if (
-    last &&
-    last.type === action.type &&
-    last.targetId === action.targetId &&
-    last.dishTicketId === action.dishTicketId
+    cur &&
+    cur.type === action.type &&
+    cur.targetId === action.targetId &&
+    cur.dishTicketId === action.dishTicketId
   ) {
-    return false;
+    return true;
   }
-  // Prevent queueing a duplicate pickup for the same dish ticket already anywhere in the plan.
-  if (action.type === 'pickup_food' && action.dishTicketId !== undefined) {
-    const all: ActionItem[] = [];
-    if (w.currentAction) all.push(w.currentAction);
-    all.push(...w.actionQueue);
-    if (all.some((a) => a.type === 'pickup_food' && a.dishTicketId === action.dishTicketId)) {
-      return false;
-    }
+
+  if (cur) {
+    state.shiftMetrics.midWalkRedirects += 1;
   }
-  w.actionQueue.push({ ...action, uid: nextUid() });
+
+  w.cleaning = null;
+  w.activePath = [];
+  w.activePathKey = '';
+  clearHandoff(state);
+  if (
+    state.activeHoldTarget &&
+    !(
+      (action.type === 'bus_table' && state.activeHoldTarget.kind === 'table_dirty' && state.activeHoldTarget.targetId === action.targetId) ||
+      (action.type === 'clean_table_spill' && state.activeHoldTarget.kind === 'table_spill' && state.activeHoldTarget.targetId === action.targetId) ||
+      (action.type === 'clean_floor_spill' && state.activeHoldTarget.kind === 'floor_spill' && state.activeHoldTarget.targetId === action.targetId)
+    )
+  ) {
+    state.activeHoldTarget = null;
+  }
+
+  w.currentAction = { ...action, uid: nextUid() };
   addTapRipple(state, action.x, action.y, '#C41E2A', 36);
   state.events.push({ type: 'click' });
   return true;
 }
 
-export function cancelQueuedAction(state: GameState, queueIndex: number): boolean {
-  if (queueIndex < 0 || queueIndex >= state.waitress.actionQueue.length) return false;
-  const [removed] = state.waitress.actionQueue.splice(queueIndex, 1);
-  if (removed) addSkippedMarker(state, removed.x, removed.y, 'UNDONE');
-  reconcileActionQueue(state, true);
-  state.events.push({ type: 'undo' });
-  return true;
-}
-
-export function undoLastAction(state: GameState): boolean {
+export function setActiveHoldTarget(state: GameState, target: ActiveHoldTarget | null): void {
+  state.activeHoldTarget = target;
   const w = state.waitress;
-  if (w.actionQueue.length > 0) {
-    const removed = w.actionQueue.pop()!;
-    addSkippedMarker(state, removed.x, removed.y, 'UNDONE');
-    reconcileActionQueue(state, true);
-    state.events.push({ type: 'undo' });
-    return true;
+  if (w.cleaning) {
+    w.cleaning.active = Boolean(
+      target && w.cleaning.kind === target.kind && w.cleaning.targetId === target.targetId,
+    );
   }
-  if (w.currentAction && w.taskTimer <= 0) {
-    const removed = w.currentAction;
-    w.currentAction = null;
-    clearHandoff(state);
-    w.activePath = [];
-    w.activePathKey = '';
-    w.moving = false;
-    addSkippedMarker(state, removed.x, removed.y, 'UNDONE');
-    state.events.push({ type: 'undo' });
-    return true;
-  }
-  return false;
 }
 
 export function handleTableTap(state: GameState, tbl: TableState, seenTips?: SeenTips): boolean {
+  const w = state.waitress;
+
   if (state.selectedQueueId !== null) {
     const g = state.queue.find((q) => q.id === state.selectedQueueId);
     if (tbl.state === 'empty' && g) {
@@ -649,43 +510,74 @@ export function handleTableTap(state: GameState, tbl: TableState, seenTips?: See
     }
   }
 
+  // Table spill takes priority while guests are eating
+  if (tbl.spill) {
+    if (w.hands.length >= RULES.handSlots) {
+      softDeny(state, tbl.x, tbl.y - 48, 'Free a Hand!');
+      return false;
+    }
+    const ok = setDestinationAction(state, {
+      type: 'clean_table_spill',
+      targetId: tbl.id,
+      x: tbl.stand.x,
+      y: tbl.stand.y,
+    });
+    if (ok) addTapRipple(state, tbl.x, tbl.y, '#D49A24', Math.max(tbl.w, tbl.h) * 0.56);
+    return ok;
+  }
+
   if (tbl.state === 'ready_order' || tbl.state === 'ready_reorder') {
-    const ok = enqueueAction(state, { type: 'take_order', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+    const ok = setDestinationAction(state, { type: 'take_order', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
     if (ok) addTapRipple(state, tbl.x, tbl.y, '#C41E2A', Math.max(tbl.w, tbl.h) * 0.52);
     return ok;
   }
 
   if (tbl.state === 'waiting_food') {
-    const projected = projectHands(state);
-    const hasMatch = projected.some((h) => h.kind === 'food' && h.itemId === tbl.orderItemId);
+    const hasMatch = w.hands.some((h) => h.kind === 'food' && h.itemId === tbl.orderItemId);
     if (hasMatch) {
-      const ok = enqueueAction(state, { type: 'serve_food', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+      const ok = setDestinationAction(state, { type: 'serve_food', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
       if (ok) addTapRipple(state, tbl.x, tbl.y, '#4F8A6E', Math.max(tbl.w, tbl.h) * 0.54);
       return ok;
     }
-    const holdsOtherFood = projected.some((h) => h.kind === 'food');
+    const holdsOtherFood = w.hands.some((h) => h.kind === 'food');
     softDeny(state, tbl.x, tbl.y - 48, holdsOtherFood ? 'Wrong Dish' : 'Wait for Pass');
     return false;
   }
 
   if (tbl.state === 'ready_check') {
-    const ok = enqueueAction(state, { type: 'collect_check', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+    const ok = setDestinationAction(state, { type: 'collect_check', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
     if (ok) addTapRipple(state, tbl.x, tbl.y, '#E3B04B', Math.max(tbl.w, tbl.h) * 0.52);
     return ok;
   }
 
   if (tbl.state === 'dirty') {
-    const projected = projectHands(state);
-    if (projected.length >= RULES.handSlots) {
-      softDeny(state, tbl.x, tbl.y - 46, 'Tray Full');
+    if (w.hands.length >= RULES.handSlots) {
+      softDeny(state, tbl.x, tbl.y - 46, 'Free a Hand!');
       return false;
     }
-    const ok = enqueueAction(state, { type: 'bus_table', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+    const ok = setDestinationAction(state, { type: 'bus_table', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
     if (ok) addTapRipple(state, tbl.x, tbl.y, '#7D5438', Math.max(tbl.w, tbl.h) * 0.52);
     return ok;
   }
 
   return false;
+}
+
+export function handleFloorSpillTap(state: GameState, spillId: number): boolean {
+  const sp = state.floorSpills.find((s) => s.id === spillId);
+  if (!sp) return false;
+  if (state.waitress.hands.length >= RULES.handSlots) {
+    softDeny(state, sp.x, sp.y - 34, 'Free a Hand!');
+    return false;
+  }
+  const ok = setDestinationAction(state, {
+    type: 'clean_floor_spill',
+    targetId: sp.id,
+    x: sp.stand.x,
+    y: sp.stand.y,
+  });
+  if (ok) addTapRipple(state, sp.x, sp.y, '#D49A24', 44);
+  return ok;
 }
 
 export function handlePassWindowTap(state: GameState, windowIdx: number): boolean {
@@ -698,12 +590,11 @@ export function handlePassWindowTap(state: GameState, windowIdx: number): boolea
     }
     return false;
   }
-  const projected = projectHands(state);
-  if (projected.length >= RULES.handSlots) {
+  if (state.waitress.hands.length >= RULES.handSlots) {
     softDeny(state, lw.x, lw.y - 38, 'Tray Full');
     return false;
   }
-  const ok = enqueueAction(state, {
+  const ok = setDestinationAction(state, {
     type: 'pickup_food',
     targetId: windowIdx,
     dishTicketId: win.dish.id,
@@ -717,14 +608,13 @@ export function handlePassWindowTap(state: GameState, windowIdx: number): boolea
 }
 
 export function handleDishDropTap(state: GameState): boolean {
-  const projected = projectHands(state);
   const dd = state.layout.dishDrop;
-  const canClear = projected.some((h) => h.kind === 'dirty' || h.orphaned);
+  const canClear = state.waitress.hands.some((h) => h.kind === 'dirty' || h.orphaned);
   if (!canClear) {
     softDeny(state, dd.x + dd.w / 2, dd.y + dd.h / 2 - 18, 'Nothing to Return');
     return false;
   }
-  const ok = enqueueAction(state, {
+  const ok = setDestinationAction(state, {
     type: 'drop_dishes',
     targetId: 'dish_drop',
     x: dd.stand.x,
@@ -739,12 +629,12 @@ export function handleTraySlotTap(state: GameState, slotIdx: number): boolean {
   if (!item) return false;
   if (item.orphaned) {
     state.waitress.hands.splice(slotIdx, 1);
-    reconcileActionQueue(state, true);
+    reconcileCurrentAction(state, true);
     state.events.push({ type: 'dump' });
     addFloat(state, state.waitress.x, state.waitress.y - 108, 'Discarded', '#7A6F68', 15);
     return true;
   }
-  // Convenient shortcut: tapping a held food tray slot auto-queues serving the matching waiting table!
+  // Convenient shortcut: tapping a held food tray slot redirects directly to the matching waiting table
   if (item.kind === 'food') {
     const matchTbl =
       state.tables.find((t) => t.state === 'waiting_food' && t.id === item.tableId && t.orderItemId === item.itemId) ??
@@ -752,6 +642,237 @@ export function handleTraySlotTap(state: GameState, slotIdx: number): boolean {
     if (matchTbl) return handleTableTap(state, matchTbl);
   }
   return false;
+}
+
+export function pickDishForTable(state: GameState, tbl: TableState, isReorder: boolean): DishId {
+  const lv = state.level;
+  if (!tbl.group) return lv.mains[0] ?? 'omurice';
+  if (isReorder && lv.extras.length) {
+    if (tbl.group.spec.prefersSignature) {
+      const sigExtras = lv.extras.filter((id) => MENU[id].signature);
+      return sigExtras.length ? randChoice(sigExtras) : randChoice(lv.extras);
+    }
+    return randChoice(lv.extras);
+  }
+  if (tbl.group.favoriteId && lv.mains.includes(tbl.group.favoriteId)) {
+    return tbl.group.favoriteId;
+  }
+  if (tbl.group.spec.prefersSignature) {
+    const sigMains = lv.mains.filter((id) => MENU[id].signature);
+    return sigMains.length ? randChoice(sigMains) : randChoice(lv.mains);
+  }
+  return randChoice(lv.mains);
+}
+
+export function completeTableOrder(
+  state: GameState,
+  tbl: TableState,
+  isReorder: boolean,
+  chosenDishId: DishId,
+  requiredGuestCount: number,
+  seenTips?: SeenTips,
+): void {
+  if (!tbl.group) return;
+  const w = state.waitress;
+  if (seenTips) {
+    seenTips.order = true;
+    if (requiredGuestCount >= 2) seenTips.multiOrder = true;
+  }
+  if (requiredGuestCount >= 2) {
+    state.shiftMetrics.multiGuestOrdersCompleted += 1;
+  }
+
+  tbl.orderItemId = chosenDishId;
+  tbl.isReorderOrder = isReorder;
+  tbl.state = 'waiting_food';
+  tbl.orderedSeatIndices = [];
+  tbl.reorderSeatIndices = [];
+  tbl.squashTimer = 0.22;
+  restoreHearts(tbl, 0.9);
+
+  state.flyingTickets.push({
+    sx: w.x,
+    sy: w.y - 68,
+    tx: state.layout.kitchen.x + state.layout.kitchen.w / 2,
+    ty: state.layout.kitchen.y + 22,
+    t: 0,
+    dur: 0.36,
+    payload: { tableId: tbl.id, itemId: chosenDishId, isReorder },
+  });
+
+  state.events.push({ type: 'order' });
+  holdPose(state, 'order_write', 0.32);
+  sayLine(state, 'order', 1.1);
+  registerComboAction(state, tbl.x, tbl.y - 54);
+  const basePts = (RULES.score.order + requiredGuestCount * RULES.score.orderPerGuest) * (tbl.group.spec.vip ? 2 : 1);
+  grantPoints(state, basePts, 0, tbl.x, tbl.y - 72);
+  addSpecialCharge(state, 'order');
+  addFeverCharge(state, RULES.feverCharge.order);
+}
+
+export function openOrderDialog(state: GameState, tbl: TableState): void {
+  if (!tbl.group || (tbl.state !== 'ready_order' && tbl.state !== 'ready_reorder')) return;
+  const isReorder = tbl.state === 'ready_reorder';
+  const size = tbl.group.size;
+  const reqIndices = isReorder
+    ? (tbl.reorderSeatIndices.length > 0 ? tbl.reorderSeatIndices : [0])
+    : Array.from({ length: size }, (_, i) => i);
+  const reqSet = new Set(reqIndices);
+  const primaryDish = pickDishForTable(state, tbl, isReorder);
+  const pool = isReorder && state.level.extras.length ? state.level.extras : state.level.mains;
+
+  let firstRequiredAssigned = false;
+  const seats: OrderDialogSeat[] = Array.from({ length: size }, (_, i) => {
+    const required = reqSet.has(i);
+    const tapped = required && tbl.orderedSeatIndices.includes(i);
+    let previewDishId: DishId = pool[(tbl.id + i) % Math.max(1, pool.length)] ?? primaryDish;
+    if (required && !firstRequiredAssigned) {
+      previewDishId = primaryDish;
+      firstRequiredAssigned = true;
+    }
+    return { seatIdx: i, required, tapped, previewDishId };
+  });
+
+  const w = state.waitress;
+  w.currentAction = null;
+  w.cleaning = null;
+  w.taskTimer = 0;
+  w.taskDuration = 0;
+  w.moving = false;
+  w.activePath = [];
+  w.activePathKey = '';
+  state.activeHoldTarget = null;
+  clearHandoff(state);
+
+  state.orderDialog = { tableId: tbl.id, isReorder, seats };
+  w.poseAnim = 'order_write';
+  w.poseTimer = 60;
+
+  if (seats.filter((s) => s.required).every((s) => s.tapped)) {
+    closeOrderDialog(state);
+    completeTableOrder(state, tbl, isReorder, primaryDish, reqSet.size);
+  }
+}
+
+export function closeOrderDialog(state: GameState): void {
+  if (!state.orderDialog) return;
+  state.orderDialog = null;
+  if (state.waitress.poseAnim === 'order_write' && state.waitress.poseTimer > 1) {
+    state.waitress.poseAnim = null;
+    state.waitress.poseTimer = 0;
+  }
+}
+
+export function tapOrderDialogSeat(state: GameState, seatIdx: number, seenTips?: SeenTips): boolean {
+  const dlg = state.orderDialog;
+  if (!dlg) return false;
+  const seat = dlg.seats.find((s) => s.seatIdx === seatIdx);
+  if (!seat || !seat.required || seat.tapped) return false;
+  const tbl = state.tables.find((t) => t.id === dlg.tableId);
+  if (!tbl || !tbl.group) {
+    closeOrderDialog(state);
+    return false;
+  }
+
+  seat.tapped = true;
+  if (!tbl.orderedSeatIndices.includes(seatIdx)) {
+    tbl.orderedSeatIndices.push(seatIdx);
+  }
+  state.events.push({ type: 'order_seat_tap', value: seatIdx, x: tbl.x, y: tbl.y });
+
+  const requiredSeats = dlg.seats.filter((s) => s.required);
+  if (requiredSeats.every((s) => s.tapped)) {
+    const chosenDish = requiredSeats[0]?.previewDishId ?? pickDishForTable(state, tbl, dlg.isReorder);
+    const isReorder = dlg.isReorder;
+    const reqCount = requiredSeats.length;
+    closeOrderDialog(state);
+    completeTableOrder(state, tbl, isReorder, chosenDish, reqCount, seenTips);
+  }
+  return true;
+}
+
+export function completeCleaningTask(
+  state: GameState,
+  kind: CleanTargetKind,
+  targetId: number,
+  seenTips?: SeenTips,
+): void {
+  const w = state.waitress;
+  let fxX = w.x;
+  let fxY = w.y;
+
+  if (kind === 'table_dirty') {
+    const tbl = state.tables.find((t) => t.id === targetId);
+    if (!tbl || tbl.state !== 'dirty' || w.hands.length >= RULES.handSlots) {
+      w.cleaning = null;
+      w.currentAction = null;
+      state.activeHoldTarget = null;
+      return;
+    }
+    fxX = tbl.x;
+    fxY = tbl.y;
+    if (seenTips) {
+      seenTips.clear = true;
+      seenTips.holdClean = true;
+    }
+    w.hands.push({ kind: 'dirty', itemId: 'dirty', tableId: tbl.id });
+    tbl.state = 'empty';
+    tbl.cleanProgress = 0;
+    tbl.pulseTimer = 0.28;
+    tbl.squashTimer = 0.22;
+    state.events.push({ type: 'bus' });
+    sayLine(state, 'bus', 1.05);
+    registerComboAction(state, tbl.x, tbl.y - 44);
+    grantPoints(state, RULES.score.bus, 0, tbl.x, tbl.y - 56);
+    addSpecialCharge(state, 'bus');
+    addFeverCharge(state, RULES.feverCharge.bus);
+    spawnParticles(state, tbl.x, tbl.y - 8, 9, 'sparkle', '#4F8A6E');
+  } else if (kind === 'table_spill') {
+    const tbl = state.tables.find((t) => t.id === targetId);
+    if (!tbl || !tbl.spill) {
+      w.cleaning = null;
+      w.currentAction = null;
+      state.activeHoldTarget = null;
+      return;
+    }
+    fxX = tbl.x;
+    fxY = tbl.y;
+    tbl.spill = null;
+    restoreHearts(tbl, 1.0);
+    tbl.reactionTimer = 0.6;
+    tbl.pulseTimer = 0.35;
+    state.shiftMetrics.tableSpillsCleaned += 1;
+    if (seenTips) seenTips.holdClean = true;
+    registerComboAction(state, tbl.x, tbl.y - 52);
+    grantPoints(state, RULES.score.tableSpillClean, 0, tbl.x, tbl.y - 68, 'SPOTLESS!');
+    addSpecialCharge(state, 'spill');
+    addFeverCharge(state, RULES.feverCharge.spill);
+    spawnParticles(state, tbl.x, tbl.y - 10, 12, 'sparkle', '#4F8A6E');
+  } else {
+    const spIdx = state.floorSpills.findIndex((s) => s.id === targetId);
+    if (spIdx === -1) {
+      w.cleaning = null;
+      w.currentAction = null;
+      state.activeHoldTarget = null;
+      return;
+    }
+    const [sp] = state.floorSpills.splice(spIdx, 1);
+    fxX = sp.x;
+    fxY = sp.y;
+    state.shiftMetrics.floorSpillsCleaned += 1;
+    if (seenTips) seenTips.holdClean = true;
+    registerComboAction(state, sp.x, sp.y - 24);
+    grantPoints(state, RULES.score.floorSpillClean, 0, sp.x, sp.y - 26, 'FLOOR CLEAN!');
+    addSpecialCharge(state, 'spill');
+    addFeverCharge(state, RULES.feverCharge.spill);
+    spawnParticles(state, sp.x, sp.y - 4, 14, 'star', '#4F8A6E');
+  }
+
+  state.events.push({ type: 'clean_done', x: fxX, y: fxY });
+  w.cleaning = null;
+  w.currentAction = null;
+  state.activeHoldTarget = null;
+  holdPose(state, 'wipe', 0.24);
 }
 
 export function beginTask(state: GameState, action: ActionItem): void {
@@ -765,17 +886,21 @@ export function beginTask(state: GameState, action: ActionItem): void {
 
   if (action.type === 'take_order') {
     const tbl = state.tables.find((t) => t.id === action.targetId);
-    if (!tbl || (tbl.state !== 'ready_order' && tbl.state !== 'ready_reorder')) {
+    if (!tbl || !tbl.group || (tbl.state !== 'ready_order' && tbl.state !== 'ready_reorder')) {
       w.currentAction = null;
-      reconcileActionQueue(state, true);
+      reconcileCurrentAction(state, true);
       return;
     }
     w.taskTargetX = tbl.x;
     w.taskTargetY = tbl.y;
-    w.taskDuration = RULES.orderTime * ch.stats.orderTime * rushTaskMult;
-    w.taskTimer = w.taskDuration;
-    w.poseAnim = 'order_think';
-    w.poseTimer = w.taskDuration;
+    if (tbl.group.size <= 1) {
+      w.taskDuration = RULES.orderTime * ch.stats.orderTime * rushTaskMult;
+      w.taskTimer = w.taskDuration;
+      w.poseAnim = 'order_think';
+      w.poseTimer = w.taskDuration;
+    } else {
+      openOrderDialog(state, tbl);
+    }
   } else if (action.type === 'pickup_food') {
     const winIdx = typeof action.targetId === 'number' ? action.targetId : -1;
     const win = state.passWindows[winIdx];
@@ -789,7 +914,7 @@ export function beginTask(state: GameState, action: ActionItem): void {
     ) {
       addSkippedMarker(state, action.x, action.y, 'SKIPPED');
       w.currentAction = null;
-      reconcileActionQueue(state, true);
+      reconcileCurrentAction(state, true);
       return;
     }
     if (lw) {
@@ -814,7 +939,7 @@ export function beginTask(state: GameState, action: ActionItem): void {
     if (!tbl || hIdx === -1 || !tbl.orderItemId) {
       addSkippedMarker(state, action.x, action.y, 'SKIPPED');
       w.currentAction = null;
-      reconcileActionQueue(state, true);
+      reconcileCurrentAction(state, true);
       return;
     }
     w.taskTargetX = tbl.x;
@@ -829,7 +954,7 @@ export function beginTask(state: GameState, action: ActionItem): void {
     const tbl = state.tables.find((t) => t.id === action.targetId);
     if (!tbl || tbl.state !== 'ready_check') {
       w.currentAction = null;
-      reconcileActionQueue(state, true);
+      reconcileCurrentAction(state, true);
       return;
     }
     w.taskTargetX = tbl.x;
@@ -842,20 +967,76 @@ export function beginTask(state: GameState, action: ActionItem): void {
     const tbl = state.tables.find((t) => t.id === action.targetId);
     if (!tbl || tbl.state !== 'dirty' || w.hands.length >= RULES.handSlots) {
       w.currentAction = null;
-      reconcileActionQueue(state, true);
+      w.cleaning = null;
+      state.activeHoldTarget = null;
       return;
     }
     w.taskTargetX = tbl.x;
     w.taskTargetY = tbl.y;
-    w.taskDuration = RULES.busTime * ch.stats.busTime * rushTaskMult;
-    w.taskTimer = w.taskDuration;
+    w.taskTimer = 0;
+    w.taskDuration = 0;
     w.poseAnim = 'wipe';
-    w.poseTimer = w.taskDuration;
+    w.poseTimer = 60;
+    w.cleaning = {
+      kind: 'table_dirty',
+      targetId: tbl.id,
+      active: Boolean(
+        state.activeHoldTarget?.kind === 'table_dirty' && state.activeHoldTarget.targetId === tbl.id,
+      ),
+      animPhase: 0,
+      scrubSfxTimer: 0.08,
+    };
+  } else if (action.type === 'clean_table_spill') {
+    const tbl = state.tables.find((t) => t.id === action.targetId);
+    if (!tbl || !tbl.spill || w.hands.length >= RULES.handSlots) {
+      w.currentAction = null;
+      w.cleaning = null;
+      state.activeHoldTarget = null;
+      return;
+    }
+    w.taskTargetX = tbl.x;
+    w.taskTargetY = tbl.y;
+    w.taskTimer = 0;
+    w.taskDuration = 0;
+    w.poseAnim = 'wipe';
+    w.poseTimer = 60;
+    w.cleaning = {
+      kind: 'table_spill',
+      targetId: tbl.id,
+      active: Boolean(
+        state.activeHoldTarget?.kind === 'table_spill' && state.activeHoldTarget.targetId === tbl.id,
+      ),
+      animPhase: 0,
+      scrubSfxTimer: 0.08,
+    };
+  } else if (action.type === 'clean_floor_spill') {
+    const sp = state.floorSpills.find((s) => s.id === action.targetId);
+    if (!sp || w.hands.length >= RULES.handSlots) {
+      w.currentAction = null;
+      w.cleaning = null;
+      state.activeHoldTarget = null;
+      return;
+    }
+    w.taskTargetX = sp.x;
+    w.taskTargetY = sp.y;
+    w.taskTimer = 0;
+    w.taskDuration = 0;
+    w.poseAnim = 'wipe';
+    w.poseTimer = 60;
+    w.cleaning = {
+      kind: 'floor_spill',
+      targetId: sp.id,
+      active: Boolean(
+        state.activeHoldTarget?.kind === 'floor_spill' && state.activeHoldTarget.targetId === sp.id,
+      ),
+      animPhase: 0,
+      scrubSfxTimer: 0.08,
+    };
   } else if (action.type === 'drop_dishes') {
     const hasClearable = w.hands.some((h) => h.kind === 'dirty' || h.orphaned);
     if (!hasClearable) {
       w.currentAction = null;
-      reconcileActionQueue(state, true);
+      reconcileCurrentAction(state, true);
       return;
     }
     w.taskTargetX = state.layout.dishDrop.x + state.layout.dishDrop.w / 2;
@@ -873,56 +1054,15 @@ export function beginTask(state: GameState, action: ActionItem): void {
 export function finishTask(state: GameState, action: ActionItem, seenTips?: SeenTips): void {
   const w = state.waitress;
   const ch = state.character;
-  const lv = state.level;
 
   clearHandoff(state);
 
   if (action.type === 'take_order') {
     const tbl = state.tables.find((t) => t.id === action.targetId);
     if (!tbl || (tbl.state !== 'ready_order' && tbl.state !== 'ready_reorder') || !tbl.group) return;
-    if (seenTips) seenTips.order = true;
-
     const isReorder = tbl.state === 'ready_reorder';
-    let dishId;
-    if (isReorder && lv.extras.length) {
-      if (tbl.group.spec.prefersSignature) {
-        const sigExtras = lv.extras.filter((id) => MENU[id].signature);
-        dishId = sigExtras.length ? randChoice(sigExtras) : randChoice(lv.extras);
-      } else {
-        dishId = randChoice(lv.extras);
-      }
-    } else if (tbl.group.favoriteId && lv.mains.includes(tbl.group.favoriteId)) {
-      dishId = tbl.group.favoriteId;
-    } else if (tbl.group.spec.prefersSignature) {
-      const sigMains = lv.mains.filter((id) => MENU[id].signature);
-      dishId = sigMains.length ? randChoice(sigMains) : randChoice(lv.mains);
-    } else {
-      dishId = randChoice(lv.mains);
-    }
-
-    tbl.orderItemId = dishId;
-    tbl.isReorderOrder = isReorder;
-    tbl.state = 'waiting_food';
-    tbl.squashTimer = 0.22;
-    restoreHearts(tbl, 0.9);
-
-    state.flyingTickets.push({
-      sx: w.x,
-      sy: w.y - 68,
-      tx: state.layout.kitchen.x + state.layout.kitchen.w / 2,
-      ty: state.layout.kitchen.y + 22,
-      t: 0,
-      dur: 0.36,
-      payload: { tableId: tbl.id, itemId: dishId, isReorder },
-    });
-
-    state.events.push({ type: 'order' });
-    holdPose(state, 'order_write', 0.32);
-    sayLine(state, 'order', 1.1);
-    registerComboAction(state, tbl.x, tbl.y - 54);
-    grantPoints(state, RULES.score.order * (tbl.group.spec.vip ? 2 : 1), 0, tbl.x, tbl.y - 72);
-    addSpecialCharge(state, 'order');
-    addFeverCharge(state, RULES.feverCharge.order);
+    const dishId = pickDishForTable(state, tbl, isReorder);
+    completeTableOrder(state, tbl, isReorder, dishId, 1, seenTips);
   } else if (action.type === 'pickup_food') {
     const winIdx = typeof action.targetId === 'number' ? action.targetId : -1;
     const win = state.passWindows[winIdx];
@@ -933,9 +1073,6 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     const dish = win.dish;
     const otherWin = state.passWindows[winIdx === 0 ? 1 : 0];
     const otherReady = otherWin?.state === 'ready' && otherWin.dish !== null;
-    const hasOtherPickupQueued = w.actionQueue.some(
-      (a) => a.type === 'pickup_food' && a.targetId === (winIdx === 0 ? 1 : 0),
-    );
 
     w.hands.push({
       kind: 'food',
@@ -948,9 +1085,7 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     win.dish = null;
     win.pulse = 0;
 
-    if (w.hands.filter((h) => h.kind === 'food').length >= 2 && seenTips) {
-      seenTips.doublePickup = true;
-    } else if (otherReady && !hasOtherPickupQueued && w.hands.length === 1) {
+    if (otherReady && w.hands.length === 1) {
       state.shiftMetrics.singleServesWhenPairReady += 1;
     }
 
@@ -960,7 +1095,7 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     spawnParticles(state, lw.x, lw.y, 6, 'sparkle', '#4F8A6E');
     fillPassWindows(state, true);
     reconcileOrphanedHands(state);
-    reconcileActionQueue(state, true);
+    reconcileCurrentAction(state, true);
   } else if (action.type === 'serve_food') {
     const tbl = state.tables.find((t) => t.id === action.targetId);
     if (!tbl || tbl.state !== 'waiting_food' || !tbl.orderItemId || !tbl.group) return;
@@ -977,9 +1112,10 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     const dish = MENU[tbl.orderItemId];
     const isFav = tbl.group.favoriteId === tbl.orderItemId;
     const isReorder = tbl.isReorderOrder;
-    tbl.billAmount += dish.price;
+    tbl.billAmount += isReorder ? dish.price : Math.round(dish.price * (1 + (tbl.group.size - 1) * 0.18));
     tbl.state = 'eating';
-    tbl.eatDuration = randRange(tbl.group.spec.eat[0], tbl.group.spec.eat[1]) * (isReorder ? 0.68 : 1.0);
+    tbl.eatDuration =
+      randRange(tbl.group.spec.eat[0], tbl.group.spec.eat[1]) * (isReorder ? 0.68 : 1.0) * RULES.eatTimeScale;
     tbl.eatTimer = tbl.eatDuration;
     tbl.pulseTimer = 0.4;
     tbl.squashTimer = 0.3;
@@ -997,7 +1133,6 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     state.lastServeTime = state.serviceElapsed;
     if (state.serveStreak >= 2) {
       state.shiftMetrics.doubleServesCount += 1;
-      if (seenTips) seenTips.doublePickup = true;
     }
 
     const expressActive = ch.special.id === 'rush' && state.specialTimer > 0;
@@ -1044,7 +1179,7 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     }
 
     reconcileOrphanedHands(state);
-    reconcileActionQueue(state, true);
+    reconcileCurrentAction(state, true);
   } else if (action.type === 'collect_check') {
     const tbl = state.tables.find((t) => t.id === action.targetId);
     if (!tbl || tbl.state !== 'ready_check' || !tbl.group) return;
@@ -1095,24 +1230,19 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     tbl.flairTipMult = 1.0;
     tbl.flairQuality = 'none';
     tbl.reactionTimer = 0;
+    tbl.cleanProgress = 0;
+    tbl.spill = null;
+    tbl.hadSpillThisVisit = false;
+    tbl.spillPenaltyApplied = false;
+    tbl.orderedSeatIndices = [];
+    tbl.reorderSeatIndices = [];
     tbl.squashTimer = 0.22;
   } else if (action.type === 'bus_table') {
-    const tbl = state.tables.find((t) => t.id === action.targetId);
-    if (!tbl || tbl.state !== 'dirty' || w.hands.length >= RULES.handSlots) return;
-    if (seenTips) seenTips.clear = true;
-
-    w.hands.push({ kind: 'dirty', itemId: 'dirty', tableId: tbl.id });
-    tbl.state = 'empty';
-    tbl.pulseTimer = 0.28;
-    tbl.squashTimer = 0.22;
-    state.events.push({ type: 'bus' });
-    holdPose(state, 'wipe', 0.34);
-    sayLine(state, 'bus', 1.05);
-    registerComboAction(state, tbl.x, tbl.y - 44);
-    grantPoints(state, RULES.score.bus, 0, tbl.x, tbl.y - 56);
-    addSpecialCharge(state, 'bus');
-    addFeverCharge(state, RULES.feverCharge.bus);
-    spawnParticles(state, tbl.x, tbl.y - 8, 7, 'sparkle', '#4F8A6E');
+    completeCleaningTask(state, 'table_dirty', Number(action.targetId), seenTips);
+  } else if (action.type === 'clean_table_spill') {
+    completeCleaningTask(state, 'table_spill', Number(action.targetId), seenTips);
+  } else if (action.type === 'clean_floor_spill') {
+    completeCleaningTask(state, 'floor_spill', Number(action.targetId), seenTips);
   } else if (action.type === 'drop_dishes') {
     const clearCount = w.hands.filter((h) => h.kind === 'dirty' || h.orphaned).length;
     if (clearCount === 0) return;
@@ -1120,9 +1250,7 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     if (seenTips) seenTips.drop = true;
 
     const isDouble = dirtyCount >= 2;
-    if (isDouble && seenTips) {
-      seenTips.doubleReturn = true;
-    } else if (dirtyCount === 1 && state.tables.some((t) => t.state === 'dirty')) {
+    if (!isDouble && dirtyCount === 1 && state.tables.some((t) => t.state === 'dirty')) {
       state.shiftMetrics.singleDirtyDropsWhenPairAvailable += 1;
     }
 
@@ -1151,7 +1279,7 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
       'star',
       '#4F8A6E',
     );
-    reconcileActionQueue(state, true);
+    reconcileCurrentAction(state, true);
   }
 }
 

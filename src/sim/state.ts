@@ -42,9 +42,15 @@ export function createGameState(
       flairTipMult: 1.0,
       flairQuality: 'none',
       reactionTimer: 0,
+      cleanProgress: 0,
+      spill: null,
+      hadSpillThisVisit: false,
+      spillPenaltyApplied: false,
+      orderedSeatIndices: [],
+      reorderSeatIndices: [],
     }));
 
-  const shiftDuration = qaMode ? Math.min(lv.duration, 28) : lv.duration;
+  const shiftDuration = qaMode ? Math.min(lv.duration, 34) : lv.duration;
 
   return {
     phase: 'countdown',
@@ -53,7 +59,7 @@ export function createGameState(
     elapsed: 0,
     serviceElapsed: 0,
     timeLeft: shiftDuration,
-    closingLeft: qaMode ? 12 : RULES.closingGrace,
+    closingLeft: qaMode ? 14 : RULES.closingGrace,
     score: 0,
     displayScore: 0,
     tipScore: 0,
@@ -92,6 +98,12 @@ export function createGameState(
     tablesidePerfects: 0,
     tablesideCount: 0,
 
+    activeHoldTarget: null,
+    orderDialog: null,
+    floorSpills: [],
+    floorSpillsSpawnedCount: 0,
+    floorSpillCooldown: 22,
+
     specialCharge: 0,
     specialTimer: 0,
 
@@ -121,7 +133,6 @@ export function createGameState(
       poseAnim: null,
       speech: null,
       hands: [],
-      actionQueue: [],
       currentAction: null,
       activePath: [],
       activePathKey: '',
@@ -131,6 +142,9 @@ export function createGameState(
       taskTargetY: layout.spawn.y,
       handoffDishId: null,
       handoffHandIndex: -1,
+      cleaning: null,
+      slipTimer: 0,
+      slipImmunityTimer: 0,
       dustTimer: 0,
     },
 
@@ -172,6 +186,13 @@ export function createGameState(
       waiHeartsRestored: 0,
       waiPerfectCareChecks: 0,
       waiPerfectCareBonus: 0,
+      tableSpillsCleaned: 0,
+      tableSpillsMissed: 0,
+      floorSpillsCleaned: 0,
+      floorSpillsMissed: 0,
+      floorSlips: 0,
+      multiGuestOrdersCompleted: 0,
+      midWalkRedirects: 0,
     },
     particles: [],
     confetti: [],
@@ -198,6 +219,15 @@ export function relayoutGameState(state: GameState, newLayout: VenueLayout): voi
     tbl.h = cfg.h;
     tbl.chairs = cfg.chairs;
     tbl.stand = cfg.stand;
+  }
+
+  for (const sp of state.floorSpills) {
+    const anchor = newLayout.floorSpillAnchors[sp.anchorIndex];
+    if (anchor) {
+      sp.x = anchor.x;
+      sp.y = anchor.y;
+      sp.stand = anchor.stand;
+    }
   }
 
   if (state.tableAccent) {
@@ -237,50 +267,42 @@ export function relayoutGameState(state: GameState, newLayout: VenueLayout): voi
   state.waitress.activePath = [];
   state.waitress.activePathKey = '';
 
-  const refreshAction = (a: { type: string; targetId: number | string; x: number; y: number } | null): void => {
-    if (!a) return;
-    if (a.type === 'pickup_food' && typeof a.targetId === 'number') {
-      const win = newLayout.kitchen.windows[a.targetId];
-      if (win) {
-        a.x = win.stand.x;
-        a.y = win.stand.y;
-      }
-    } else if (a.type === 'drop_dishes') {
-      a.x = newLayout.dishDrop.stand.x;
-      a.y = newLayout.dishDrop.stand.y;
-    } else if (
-      (a.type === 'take_order' ||
-        a.type === 'serve_food' ||
-        a.type === 'collect_check' ||
-        a.type === 'bus_table') &&
-      typeof a.targetId === 'number'
-    ) {
-      const tbl = state.tables.find((t) => t.id === a.targetId);
-      if (tbl) {
-        a.x = tbl.stand.x;
-        a.y = tbl.stand.y;
-      }
-    }
-  };
-  refreshAction(state.waitress.currentAction);
-  state.waitress.actionQueue.forEach(refreshAction);
-
   const cur = state.waitress.currentAction;
-  if (cur && state.waitress.taskTimer > 0) {
+  if (cur) {
     if (cur.type === 'pickup_food' && typeof cur.targetId === 'number') {
       const win = newLayout.kitchen.windows[cur.targetId];
       if (win) {
-        state.waitress.taskTargetX = win.x;
-        state.waitress.taskTargetY = win.y;
+        cur.x = win.stand.x;
+        cur.y = win.stand.y;
+        if (state.waitress.taskTimer > 0) {
+          state.waitress.taskTargetX = win.x;
+          state.waitress.taskTargetY = win.y;
+        }
       }
     } else if (cur.type === 'drop_dishes') {
-      state.waitress.taskTargetX = newLayout.dishDrop.x + newLayout.dishDrop.w / 2;
-      state.waitress.taskTargetY = newLayout.dishDrop.y + newLayout.dishDrop.h / 2;
+      cur.x = newLayout.dishDrop.stand.x;
+      cur.y = newLayout.dishDrop.stand.y;
+      if (state.waitress.taskTimer > 0) {
+        state.waitress.taskTargetX = newLayout.dishDrop.x + newLayout.dishDrop.w / 2;
+        state.waitress.taskTargetY = newLayout.dishDrop.y + newLayout.dishDrop.h / 2;
+      }
+    } else if (cur.type === 'clean_floor_spill' && typeof cur.targetId === 'number') {
+      const sp = state.floorSpills.find((s) => s.id === cur.targetId);
+      if (sp) {
+        cur.x = sp.stand.x;
+        cur.y = sp.stand.y;
+        state.waitress.taskTargetX = sp.x;
+        state.waitress.taskTargetY = sp.y;
+      }
     } else if (typeof cur.targetId === 'number') {
       const tbl = state.tables.find((t) => t.id === cur.targetId);
       if (tbl) {
-        state.waitress.taskTargetX = tbl.x;
-        state.waitress.taskTargetY = tbl.y;
+        cur.x = tbl.stand.x;
+        cur.y = tbl.stand.y;
+        if (state.waitress.taskTimer > 0 || state.waitress.cleaning) {
+          state.waitress.taskTargetX = tbl.x;
+          state.waitress.taskTargetY = tbl.y;
+        }
       }
     }
   }

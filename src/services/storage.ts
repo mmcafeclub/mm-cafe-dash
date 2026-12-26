@@ -1,3 +1,4 @@
+import { RULES } from '../core/config.ts';
 import type { GameSettings, ProgressData } from '../core/types.ts';
 
 const PROG_KEY_V4 = 'mm_cafe_dash_progress_v4';
@@ -61,7 +62,7 @@ export function saveLevelResult(
 
 export function isLevelUnlocked(levelId: number, prog: ProgressData, unlockAll = false): boolean {
   if (unlockAll || levelId <= 1) return true;
-  return (prog.stars[String(levelId - 1)] ?? 0) >= 1;
+  return (prog.stars[String(levelId - 1)] ?? 0) >= RULES.unlockMinStars;
 }
 
 export function loadSettings(): GameSettings {

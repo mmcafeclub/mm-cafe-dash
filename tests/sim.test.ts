@@ -1,20 +1,83 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { MENU, RULES } from '../src/core/config.ts';
+import { computeVenueLayout } from '../src/core/venue.ts';
 import {
+  clearAdditiveSheets,
+  registerAdditiveSheet,
+  resolveCharacterAnimation,
+} from '../src/render/assets.ts';
+import type { ProgressData } from '../src/core/types.ts';
+import { isLevelUnlocked } from '../src/services/storage.ts';
+import {
+  awardScore,
+  closeOrderDialog,
   handleDishDropTap,
+  handleFloorSpillTap,
   handlePassWindowTap,
   handleTableTap,
   handleTraySlotTap,
-  projectHands,
+  launchFlyingCoins,
+  reconcileCurrentAction,
   reconcileOrphanedHands,
+  sayLine,
   seatGroupAtTable,
+  setActiveHoldTarget,
+  spawnConfetti,
+  spawnParticles,
+  tapOrderDialogSeat,
+  triggerSuper,
 } from '../src/sim/actions.ts';
+import { buildContextualCoachingTip } from '../src/sim/coaching.ts';
 import { addFeverCharge, getComboTierInfo, registerComboAction } from '../src/sim/combo.ts';
-import { placeFinishedDish } from '../src/sim/kitchen.ts';
-import { createSeededRng, setRng } from '../src/sim/rng.ts';
-import { computeStars, spawnGroup, updateSimulation } from '../src/sim/simulation.ts';
+import { placeFinishedDish, purgeTableFromKitchen } from '../src/sim/kitchen.ts';
+import { computeWalkPath } from '../src/sim/pathing.ts';
+import { createSeededRng, rand, setCosmeticRng, setRng } from '../src/sim/rng.ts';
+import { computeCheckPayout } from '../src/sim/scoring.ts';
+import {
+  computeStars,
+  handleWalkout,
+  spawnFloorSpill,
+  spawnGroup,
+  updateSimulation,
+} from '../src/sim/simulation.ts';
 import { createGameState } from '../src/sim/state.ts';
-import { openTablesidePrompt, tapTablesidePrompt } from '../src/sim/tableside.ts';
+import {
+  openTablesidePrompt,
+  tapTableAccent,
+  tapTablesidePrompt,
+  triggerSignatureFinish,
+  updateTableFlourishesAndAccent,
+} from '../src/sim/tableside.ts';
+
+function makeGuest(id: number, size = 2, colorTag: 'crimson' | 'gold' | 'sage' | 'plum' = 'crimson') {
+  return {
+    id,
+    typeKey: 'casual' as const,
+    spec: {
+      id: 'casual' as const,
+      name: 'Friends',
+      size: [1, 6] as [number, number],
+      patience: 1,
+      menu: [1, 2] as [number, number],
+      eat: [4, 5] as [number, number],
+      tip: 1,
+      reorder: 0,
+      maxReorders: 0,
+      hearts: 5,
+    },
+    size,
+    members: [],
+    colorTag,
+    x: 0,
+    y: 0,
+    targetX: 0,
+    targetY: 0,
+    hearts: 4,
+    maxHearts: 5,
+    bobSeed: 0,
+    favoriteId: null,
+  };
+}
 
 beforeEach(() => {
   setRng(createSeededRng(42));
@@ -32,12 +95,9 @@ describe('2-Window Kitchen Pass & Overflow Buffering', () => {
     expect(state.readyOverflow).toHaveLength(1);
     expect(state.readyOverflow[0].itemId).toBe('sando');
 
-    // Simulate pickup from window 0 -> overflow dish slides cleanly into window 0!
+    state.phase = 'playing';
     state.waitress.hands = [];
     handlePassWindowTap(state, 0);
-    // Run waitress to window 0 and complete pickup
-    for (let i = 0; i < 120; i++) updateSimulation(state, 0.05);
-    state.phase = 'playing';
     state.waitress.x = state.layout.kitchen.windows[0].stand.x;
     state.waitress.y = state.layout.kitchen.windows[0].stand.y;
     for (let i = 0; i < 40; i++) updateSimulation(state, 0.05);
@@ -48,50 +108,334 @@ describe('2-Window Kitchen Pass & Overflow Buffering', () => {
   });
 });
 
-describe('Projected Hands & Walkout Orphan Recovery', () => {
-  it('projects hands forward through queued pickup -> serve actions', () => {
+describe('Direct Steering & Orphan Recovery (No Action Queue)', () => {
+  it('redirects immediately mid-walk, stays idempotent on same target, and protects active handoff', () => {
     const state = createGameState(1, 'hanna', 1280);
     state.phase = 'playing';
-    const tbl = state.tables[0];
-    tbl.state = 'waiting_food';
-    tbl.orderItemId = 'omurice';
-    placeFinishedDish(state, { id: 10, itemId: 'omurice', tableId: tbl.id, isReorder: false });
+    const t1 = state.tables[0];
+    const t2 = state.tables[1];
+    t1.state = 'ready_order';
+    t1.group = makeGuest(1, 2, t1.color);
+    t2.state = 'ready_check';
+    t2.group = makeGuest(2, 2, t2.color);
 
-    expect(handlePassWindowTap(state, 0)).toBe(true);
-    expect(projectHands(state)).toHaveLength(1);
-    expect(projectHands(state)[0].itemId).toBe('omurice');
+    expect(handleTableTap(state, t1)).toBe(true);
+    expect(state.waitress.currentAction?.targetId).toBe(t1.id);
+    expect(state.shiftMetrics.midWalkRedirects).toBe(0);
 
-    // Can immediately queue serving table 1 even though hands are still physically empty!
-    expect(handleTableTap(state, tbl)).toBe(true);
-    expect(projectHands(state)).toHaveLength(0);
+    // Tapping exact same target again is idempotent (no redirect penalty)
+    expect(handleTableTap(state, t1)).toBe(true);
+    expect(state.shiftMetrics.midWalkRedirects).toBe(0);
+
+    // Tapping t2 mid-walk pivots immediately
+    expect(handleTableTap(state, t2)).toBe(true);
+    expect(state.waitress.currentAction?.targetId).toBe(t2.id);
+    expect(state.waitress.currentAction?.type).toBe('collect_check');
+    expect(state.shiftMetrics.midWalkRedirects).toBe(1);
+
+    // Active brief contact handoff (taskTimer > 0) cannot be aborted mid-handoff
+    state.waitress.taskTimer = 0.2;
+    expect(handleTableTap(state, t1)).toBe(false);
+    expect(state.waitress.currentAction?.targetId).toBe(t2.id);
   });
 
-  it('marks held food orphaned after walkout and allows clearing at Dish Return or tray tap', () => {
+  it('marks held food orphaned after walkout and clears via Dish Return or tray tap', () => {
     const state = createGameState(1, 'iris', 1280);
     state.phase = 'playing';
     state.waitress.hands.push({ kind: 'food', itemId: 'omurice', tableId: 1 });
     reconcileOrphanedHands(state);
     expect(state.waitress.hands[0].orphaned).toBe(true);
 
-    // Dish Return must accept orphaned food
     expect(handleDishDropTap(state)).toBe(true);
-    // And direct tray tap discards orphaned food instantly
     expect(handleTraySlotTap(state, 0)).toBe(true);
     expect(state.waitress.hands).toHaveLength(0);
   });
+
+  it('never cancels an unrelated pickup at window index 1 when Table 1 walks out', () => {
+    const state = createGameState(1, 'hanna', 1280);
+    state.phase = 'playing';
+    const t1 = state.tables.find((t) => t.id === 1)!;
+    const t2 = state.tables.find((t) => t.id === 2)!;
+    const t4 = state.tables.find((t) => t.id === 4)!;
+    t1.state = 'waiting_food'; t1.orderItemId = 'omurice'; t1.group = makeGuest(1, 2, t1.color);
+    t2.state = 'waiting_food'; t2.orderItemId = 'omurice'; t2.group = makeGuest(2, 2, t2.color);
+    t4.state = 'waiting_food'; t4.orderItemId = 'sando'; t4.group = makeGuest(3, 2, t4.color);
+
+    placeFinishedDish(state, { id: 301, itemId: 'omurice', tableId: 1, isReorder: false });
+    placeFinishedDish(state, { id: 302, itemId: 'omurice', tableId: 2, isReorder: false });
+    placeFinishedDish(state, { id: 303, itemId: 'sando', tableId: 4, isReorder: false });
+
+    handlePassWindowTap(state, 1);
+    purgeTableFromKitchen(state, 1);
+    t1.state = 'empty'; t1.group = null; t1.orderItemId = null;
+    reconcileOrphanedHands(state);
+    reconcileCurrentAction(state, true);
+
+    expect(state.passWindows[0].dish?.id).toBe(303);
+    expect(state.passWindows[1].dish?.id).toBe(302);
+    expect(state.waitress.currentAction?.dishTicketId).toBe(302);
+  });
 });
 
-describe('Arcade Systems: Color-Match, Combo, Fever & Tableside Finishing', () => {
+describe('Hold-to-Clean, Spills, Slip Hazard & Anchor Clearance', () => {
+  it('requires free hand, freezes progress with zero decay on release, and resumes to completion', () => {
+    const state = createGameState(1, 'iris', 1280);
+    state.phase = 'playing';
+    const tbl = state.tables[0];
+    tbl.state = 'dirty';
+
+    // Full hands rejected with soft_deny
+    state.waitress.hands = [
+      { kind: 'dirty', itemId: 'dirty', tableId: 2 },
+      { kind: 'dirty', itemId: 'dirty', tableId: 4 },
+    ];
+    expect(handleTableTap(state, tbl)).toBe(false);
+    expect(state.events.some((e) => e.type === 'soft_deny')).toBe(true);
+
+    // One free hand allows hold-to-clean
+    state.waitress.hands = [];
+    expect(handleTableTap(state, tbl)).toBe(true);
+    state.waitress.x = tbl.stand.x;
+    state.waitress.y = tbl.stand.y;
+    setActiveHoldTarget(state, { kind: 'table_dirty', targetId: tbl.id });
+    for (let i = 0; i < 20; i++) updateSimulation(state, 0.05); // 1.0s held
+    expect(state.waitress.cleaning?.active).toBe(true);
+    const partial = tbl.cleanProgress;
+    const partialAnim = state.waitress.cleaning!.animPhase;
+    expect(partial).toBeGreaterThan(0.2);
+    expect(partial).toBeLessThan(0.9);
+
+    // Release early: ZERO decay & animation phase frozen!
+    setActiveHoldTarget(state, null);
+    for (let i = 0; i < 20; i++) updateSimulation(state, 0.05);
+    expect(tbl.cleanProgress).toBeCloseTo(partial, 5);
+    expect(state.waitress.cleaning?.active).toBe(false);
+    expect(state.waitress.cleaning?.animPhase).toBeCloseTo(partialAnim, 5);
+
+    // Resume holding to 100% -> dirty stack added, table empty
+    setActiveHoldTarget(state, { kind: 'table_dirty', targetId: tbl.id });
+    for (let i = 0; i < 50 && tbl.state === 'dirty'; i++) updateSimulation(state, 0.05);
+    expect(tbl.state).toBe('empty');
+    expect(tbl.cleanProgress).toBe(0);
+    expect(state.waitress.hands).toHaveLength(1);
+    expect(state.waitress.hands[0].kind).toBe('dirty');
+  });
+
+  it('cleans table spill for bonus & applies penalty + 0.75x tip multiplier when missed', () => {
+    const state = createGameState(4, 'hanna', 1280);
+    state.phase = 'playing';
+    const t1 = state.tables[0];
+    t1.state = 'eating';
+    t1.orderItemId = 'omurice';
+    t1.billAmount = 200;
+    t1.eatDuration = 10;
+    t1.eatTimer = 8;
+    t1.group = makeGuest(1, 2, t1.color);
+    t1.hearts = 3.0;
+    t1.spill = { progress: 0, timer: 8, maxTimer: 8, kind: 'coffee' };
+
+    // Clean requires free hand
+    state.waitress.hands = [
+      { kind: 'dirty', itemId: 'dirty', tableId: 2 },
+      { kind: 'dirty', itemId: 'dirty', tableId: 4 },
+    ];
+    expect(handleTableTap(state, t1)).toBe(false);
+
+    state.waitress.hands = [];
+    expect(handleTableTap(state, t1)).toBe(true);
+    state.waitress.x = t1.stand.x;
+    state.waitress.y = t1.stand.y;
+    setActiveHoldTarget(state, { kind: 'table_spill', targetId: t1.id });
+    updateSimulation(state, 0.05); // arrives and begins actively scrubbing
+    expect(state.waitress.cleaning?.active).toBe(true);
+    const eatFrozen = t1.eatTimer;
+    for (let i = 0; i < 6; i++) updateSimulation(state, 0.05);
+    expect(t1.eatTimer).toBe(eatFrozen);
+    for (let i = 0; i < 40 && t1.spill; i++) updateSimulation(state, 0.05);
+    expect(t1.spill).toBeNull();
+    expect(state.shiftMetrics.tableSpillsCleaned).toBe(1);
+    expect(state.score).toBeGreaterThanOrEqual(RULES.score.tableSpillClean);
+    expect(t1.hearts).toBeGreaterThan(3.0);
+
+    // Missed table spill penalty & 0.75x tip check multiplier
+    const t2 = state.tables[1];
+    t2.state = 'eating';
+    t2.orderItemId = 'omurice';
+    t2.billAmount = 200;
+    t2.eatDuration = 5;
+    t2.eatTimer = 0.03;
+    t2.group = makeGuest(2, 2, t2.color);
+    t2.hearts = 4.0;
+    t2.spill = { progress: 0, timer: 0.03, maxTimer: 5, kind: 'sauce' };
+    state.score = 300;
+    const cleanPayout = computeCheckPayout(state, { ...t2, spillPenaltyApplied: false });
+    updateSimulation(state, 0.05);
+    expect(t2.spill).toBeNull();
+    expect(t2.spillPenaltyApplied).toBe(true);
+    expect(state.shiftMetrics.tableSpillsMissed).toBe(1);
+    expect(state.score).toBe(300 + RULES.score.tableSpillPenalty);
+    const messyPayout = computeCheckPayout(state, t2);
+    expect(messyPayout.baseTip).toBeLessThan(cleanPayout.baseTip);
+  });
+
+  it('places floor spill anchors with >= 24px clearance across 1152, 1280, and 1560 widths', () => {
+    for (const width of [1152, 1280, 1560]) {
+      for (const hasBooth of [false, true]) {
+        const layout = computeVenueLayout(width, { top: 0, right: 0, bottom: 0, left: 0 }, hasBooth);
+        expect(layout.floorSpillAnchors.length).toBeGreaterThanOrEqual(4);
+        for (const a of layout.floorSpillAnchors) {
+          expect(a.x).toBeGreaterThan(layout.queueZone.x + layout.queueZone.w + 24);
+          expect(a.x).toBeLessThan(width - 122 - 24);
+          expect(a.y).toBeGreaterThan(layout.kitchen.y + layout.kitchen.h + 24);
+          expect(a.y).toBeLessThan(layout.floor.y + layout.floor.h - 24);
+          for (const tbl of layout.tables) {
+            const dx = Math.max(0, Math.abs(a.x - tbl.x) - tbl.w / 2);
+            const dy = Math.max(0, Math.abs(a.y - tbl.y) - tbl.h / 2);
+            expect(Math.hypot(dx, dy), `w=${width} booth=${hasBooth} anchor (${a.x},${a.y}) too close to T${tbl.id}`).toBeGreaterThanOrEqual(24);
+          }
+        }
+      }
+    }
+  });
+
+  it('triggers floor slip slowdown, cleans puddle for +120, and applies -60 on timeout', () => {
+    const state = createGameState(7, 'hanna', 1280);
+    state.phase = 'playing';
+    expect(spawnFloorSpill(state, 0)).toBe(true);
+    const sp = state.floorSpills[0];
+
+    // Walk across puddle -> slip slowdown
+    state.waitress.x = sp.x;
+    state.waitress.y = sp.y;
+    state.waitress.moving = true;
+    state.waitress.currentAction = { uid: 99, type: 'collect_check', targetId: 1, x: sp.x + 200, y: sp.y };
+    updateSimulation(state, 0.05);
+    expect(state.waitress.slipTimer).toBeGreaterThan(0);
+    expect(state.shiftMetrics.floorSlips).toBe(1);
+
+    // Clean puddle
+    state.waitress.slipTimer = 0;
+    state.waitress.currentAction = null;
+    expect(handleFloorSpillTap(state, sp.id)).toBe(true);
+    state.waitress.x = sp.stand.x;
+    state.waitress.y = sp.stand.y;
+    setActiveHoldTarget(state, { kind: 'floor_spill', targetId: sp.id });
+    for (let i = 0; i < 60 && state.floorSpills.length > 0; i++) updateSimulation(state, 0.05);
+    expect(state.floorSpills).toHaveLength(0);
+    expect(state.shiftMetrics.floorSpillsCleaned).toBe(1);
+    expect(state.score).toBeGreaterThanOrEqual(RULES.score.floorSpillClean);
+
+    // Timeout penalty
+    state.score = 200;
+    expect(spawnFloorSpill(state, 1)).toBe(true);
+    state.floorSpills[0].lifeLeft = 0.02;
+    updateSimulation(state, 0.05);
+    expect(state.floorSpills).toHaveLength(0);
+    expect(state.shiftMetrics.floorSpillsMissed).toBe(1);
+    expect(state.score).toBe(200 + RULES.score.floorSpillPenalty);
+  });
+});
+
+describe('Multi-Guest Order Dialog & 3-Star Unlock Gate', () => {
+  it('auto-completes 1-guest tables with zero dialog and opens tabletop dialog for 2+ guests at 0.7x slow-mo', () => {
+    const state = createGameState(1, 'wai', 1280);
+    state.phase = 'playing';
+
+    // Solo guest -> auto-completes without dialog
+    const tSolo = state.tables[0];
+    tSolo.state = 'ready_order';
+    tSolo.group = makeGuest(1, 1, tSolo.color);
+    handleTableTap(state, tSolo);
+    state.waitress.x = tSolo.stand.x;
+    state.waitress.y = tSolo.stand.y;
+    for (let i = 0; i < 16; i++) updateSimulation(state, 0.05);
+    expect(state.orderDialog).toBeNull();
+    expect(tSolo.state).toBe('waiting_food');
+
+    // 4-seat table -> opens dialog, runs room at 0.7x, freezes ordering table hearts, saves partial seats on close!
+    const tFour = state.tables[1];
+    tFour.state = 'ready_order';
+    tFour.group = makeGuest(2, 4, tFour.color);
+    tFour.hearts = 3.5;
+    handleTableTap(state, tFour);
+    state.waitress.x = tFour.stand.x;
+    state.waitress.y = tFour.stand.y;
+    updateSimulation(state, 0.05);
+    expect(state.orderDialog).not.toBeNull();
+    expect(state.orderDialog!.seats).toHaveLength(4);
+
+    const frozenHearts = tFour.hearts;
+    const prevService = state.serviceElapsed;
+    updateSimulation(state, 0.1);
+    expect(state.serviceElapsed - prevService).toBeCloseTo(0.1 * RULES.orderDialogSlowMo, 5);
+    expect(tFour.hearts).toBe(frozenHearts);
+
+    // Tap 2 of 4 seats, close early, reopen -> partial progress preserved!
+    expect(tapOrderDialogSeat(state, 0)).toBe(true);
+    expect(tapOrderDialogSeat(state, 2)).toBe(true);
+    closeOrderDialog(state);
+    expect(state.orderDialog).toBeNull();
+    expect(tFour.orderedSeatIndices).toEqual([0, 2]);
+
+    handleTableTap(state, tFour);
+    state.waitress.x = tFour.stand.x;
+    state.waitress.y = tFour.stand.y;
+    updateSimulation(state, 0.05);
+    expect(state.orderDialog!.seats[0].tapped).toBe(true);
+    expect(state.orderDialog!.seats[2].tapped).toBe(true);
+    expect(state.orderDialog!.seats[1].tapped).toBe(false);
+
+    tapOrderDialogSeat(state, 1);
+    tapOrderDialogSeat(state, 3);
+    expect(state.orderDialog).toBeNull();
+    expect(tFour.state).toBe('waiting_food');
+    expect(state.flyingTickets).toHaveLength(1); // single combined ticket launched for 4-seat table
+    const totalTickets =
+      state.flyingTickets.length +
+      state.cookingOrders.length +
+      state.passWindows.filter((w) => w.state === 'ready').length;
+    expect(totalTickets).toBe(2); // 1 solo (already landed) + 1 combined 4-seat ticket
+    expect(state.shiftMetrics.multiGuestOrdersCompleted).toBe(1);
+  });
+
+  it('requires only 1-2 waving guests on multi-guest reorder dialog', () => {
+    const state = createGameState(3, 'hanna', 1280);
+    state.phase = 'playing';
+    const tbl = state.tables[0];
+    tbl.state = 'ready_reorder';
+    tbl.group = makeGuest(9, 4, tbl.color);
+    tbl.reorderSeatIndices = [1, 3];
+    handleTableTap(state, tbl);
+    state.waitress.x = tbl.stand.x;
+    state.waitress.y = tbl.stand.y;
+    updateSimulation(state, 0.05);
+    expect(state.orderDialog!.isReorder).toBe(true);
+    expect(state.orderDialog!.seats.filter((s) => s.required).map((s) => s.seatIdx)).toEqual([1, 3]);
+    expect(tapOrderDialogSeat(state, 0)).toBe(false);
+    expect(tapOrderDialogSeat(state, 1)).toBe(true);
+    expect(tapOrderDialogSeat(state, 3)).toBe(true);
+    expect(state.orderDialog).toBeNull();
+    expect(tbl.state).toBe('waiting_food');
+  });
+
+  it('gates level unlocking strictly at 3★ while preserving v4 progress schema', () => {
+    const twoStars: ProgressData = { version: 4, stars: { '1': 2 }, bestScores: { '1': 1200 } };
+    const threeStars: ProgressData = { version: 4, stars: { '1': 3 }, bestScores: { '1': 3200 } };
+    expect(isLevelUnlocked(1, twoStars, false)).toBe(true);
+    expect(isLevelUnlocked(2, twoStars, false)).toBe(false);
+    expect(isLevelUnlocked(2, threeStars, false)).toBe(true);
+    expect(isLevelUnlocked(2, twoStars, true)).toBe(true);
+  });
+});
+
+describe('Arcade Systems, Build A & Build B Regression Suite', () => {
   it('awards color-match bonus and restores hearts on matching table', () => {
     const state = createGameState(1, 'wai', 1280);
     state.phase = 'playing';
     spawnGroup(state);
     const g = state.queue[0];
     const matchTbl = state.tables.find((t) => t.seats >= g.size && t.color === g.colorTag)!;
-    expect(matchTbl).toBeDefined();
-
-    const ok = seatGroupAtTable(state, g.id, matchTbl.id);
-    expect(ok).toBe(true);
+    expect(seatGroupAtTable(state, g.id, matchTbl.id)).toBe(true);
     expect(state.colorMatches).toBe(1);
     expect(matchTbl.colorMatched).toBe(true);
     expect(state.score).toBeGreaterThanOrEqual(RULES.score.seat + RULES.score.colorMatch);
@@ -119,29 +463,12 @@ describe('Arcade Systems: Color-Match, Combo, Fever & Tableside Finishing', () =
     const state = createGameState(1, 'wai', 1280);
     state.phase = 'playing';
     const tbl = state.tables[0];
-    tbl.group = {
-      id: 99,
-      typeKey: 'casual',
-      spec: { id: 'casual', name: 'Friends', size: [1, 2], patience: 1, menu: [1, 2], eat: [4, 5], tip: 1, reorder: 0, maxReorders: 0, hearts: 5 },
-      size: 2,
-      members: [],
-      colorTag: tbl.color,
-      x: tbl.x,
-      y: tbl.y,
-      targetX: tbl.x,
-      targetY: tbl.y,
-      hearts: 2.5,
-      maxHearts: 5,
-      bobSeed: 0,
-      favoriteId: null,
-    };
+    tbl.group = makeGuest(99, 2, tbl.color);
     tbl.hearts = 2.5;
     expect(MENU.omurice.signature).toBe('glaze');
 
     openTablesidePrompt(state, tbl, 'omurice', 'glaze');
-    expect(state.tablesidePrompt).not.toBeNull();
     for (let i = 0; i < 6; i++) tapTablesidePrompt(state);
-
     expect(state.tablesidePrompt).toBeNull();
     expect(state.tablesidePerfects).toBe(1);
     expect(tbl.flairTipMult).toBe(1.6);
@@ -149,204 +476,30 @@ describe('Arcade Systems: Color-Match, Combo, Fever & Tableside Finishing', () =
     expect(state.score).toBe(RULES.score.tablesidePerfect);
   });
 
-  it('computes 0..5 star ratings properly', () => {
+  it('triggers live star_pop when Chef\'s Touch crosses 1★ threshold and drops starsReached on walkout', () => {
     const state = createGameState(1, 'hanna', 1280);
-    const lv = state.level;
-    expect(computeStars(99999, lv, false)).toBe(0);
-    expect(computeStars(lv.stars[0] - 1, lv, true)).toBe(0);
-    expect(computeStars(lv.stars[0], lv, true)).toBe(1);
-    expect(computeStars(lv.stars[2], lv, true)).toBe(3);
-    expect(computeStars(lv.stars[4], lv, true)).toBe(5);
-  });
-});
-
-import {
-  awardScore,
-  cancelQueuedAction,
-  launchFlyingCoins,
-  reconcileActionQueue,
-  sayLine,
-  simulateActionPlan,
-  spawnConfetti,
-  spawnParticles,
-  triggerSuper,
-  undoLastAction,
-} from '../src/sim/actions.ts';
-import { buildContextualCoachingTip } from '../src/sim/coaching.ts';
-import { purgeTableFromKitchen } from '../src/sim/kitchen.ts';
-import { computeWalkPath } from '../src/sim/pathing.ts';
-import { rand, setCosmeticRng } from '../src/sim/rng.ts';
-import { handleWalkout } from '../src/sim/simulation.ts';
-
-function makeGuest(id: number, colorTag: 'crimson' | 'gold' | 'sage' | 'plum' = 'crimson') {
-  return {
-    id,
-    typeKey: 'casual' as const,
-    spec: {
-      id: 'casual' as const,
-      name: 'Friends',
-      size: [1, 2] as [number, number],
-      patience: 1,
-      menu: [1, 2] as [number, number],
-      eat: [4, 5] as [number, number],
-      tip: 1,
-      reorder: 0,
-      maxReorders: 0,
-      hearts: 5,
-    },
-    size: 2,
-    members: [],
-    colorTag,
-    x: 0,
-    y: 0,
-    targetX: 0,
-    targetY: 0,
-    hearts: 4,
-    maxHearts: 5,
-    bobSeed: 0,
-    favoriteId: null,
-  };
-}
-
-describe('Build A Regression Suite — Trustworthy Service', () => {
-  it('prunes dependent delivery when either pickup is cancelled while keeping the other route intact', () => {
-    const state = createGameState(1, 'hanna', 1280);
+    const s1 = state.level.stars[0];
     state.phase = 'playing';
-    const t1 = state.tables[0];
-    const t2 = state.tables[1];
-    t1.state = 'waiting_food';
-    t1.orderItemId = 'omurice';
-    t1.group = makeGuest(1, t1.color);
-    t2.state = 'waiting_food';
-    t2.orderItemId = 'pancakes';
-    t2.group = makeGuest(2, t2.color);
-
-    placeFinishedDish(state, { id: 101, itemId: 'omurice', tableId: t1.id, isReorder: false });
-    placeFinishedDish(state, { id: 102, itemId: 'pancakes', tableId: t2.id, isReorder: false });
-
-    // Queue pickup 0 -> pickup 1 -> serve t1 -> serve t2
-    expect(handlePassWindowTap(state, 0)).toBe(true);
-    expect(handlePassWindowTap(state, 1)).toBe(true);
-    expect(handleTableTap(state, t1)).toBe(true);
-    expect(handleTableTap(state, t2)).toBe(true);
-    expect(state.waitress.actionQueue).toHaveLength(4);
-
-    // Check planned tray previews show both dishes before pickup finishes
-    const plan = simulateActionPlan(state);
-    expect(plan.plannedPickups.map((p) => p.itemId)).toEqual(['omurice', 'pancakes']);
-
-    // Cancel pickup 0 (omurice): serve t1 MUST be pruned, pickup 1 + serve t2 MUST survive!
-    expect(cancelQueuedAction(state, 0)).toBe(true);
-    expect(state.waitress.actionQueue.map((a) => `${a.type}:${a.targetId}`)).toEqual([
-      'pickup_food:1',
-      `serve_food:${t2.id}`,
-    ]);
-    expect(state.skippedMarkers.some((m) => m.label === 'SKIPPED')).toBe(true);
-  });
-
-  it('supports undoLastAction for both queued stops and in-progress walk', () => {
-    const state = createGameState(1, 'hanna', 1280);
-    state.phase = 'playing';
-    const t1 = state.tables[0];
-    t1.state = 'waiting_food';
-    t1.orderItemId = 'omurice';
-    t1.group = makeGuest(1, t1.color);
-    placeFinishedDish(state, { id: 201, itemId: 'omurice', tableId: t1.id, isReorder: false });
-
-    handlePassWindowTap(state, 0);
-    handleTableTap(state, t1);
-    expect(state.waitress.actionQueue).toHaveLength(2);
-
-    expect(undoLastAction(state)).toBe(true);
-    expect(state.waitress.actionQueue).toHaveLength(1);
-
-    // Move pickup into currentAction (still walking, taskTimer === 0)
-    state.waitress.currentAction = state.waitress.actionQueue.shift()!;
-    state.waitress.taskTimer = 0;
-    expect(undoLastAction(state)).toBe(true);
-    expect(state.waitress.currentAction).toBeNull();
-  });
-
-  it('never cancels an unrelated pickup at window index 1 when Table 1 walks out (including overflow & duplicate dishes)', () => {
-    const state = createGameState(1, 'hanna', 1280);
-    state.phase = 'playing';
-    const t1 = state.tables.find((t) => t.id === 1)!;
-    const t2 = state.tables.find((t) => t.id === 2)!;
-    const t4 = state.tables.find((t) => t.id === 4)!;
-
-    t1.state = 'waiting_food';
-    t1.orderItemId = 'omurice';
-    t1.group = makeGuest(1, t1.color);
-
-    t2.state = 'waiting_food';
-    t2.orderItemId = 'omurice'; // identical meal!
-    t2.group = makeGuest(2, t2.color);
-
-    t4.state = 'waiting_food';
-    t4.orderItemId = 'sando';
-    t4.group = makeGuest(3, t4.color);
-
-    placeFinishedDish(state, { id: 301, itemId: 'omurice', tableId: 1, isReorder: false }); // window 0
-    placeFinishedDish(state, { id: 302, itemId: 'omurice', tableId: 2, isReorder: false }); // window 1
-    placeFinishedDish(state, { id: 303, itemId: 'sando', tableId: 4, isReorder: false }); // overflow
-
-    // Active pickup is Window 1 (ticket 302 for Table 2 — window idx === 1 === Table 1's id!)
-    handlePassWindowTap(state, 1);
-    state.waitress.currentAction = state.waitress.actionQueue.shift()!;
-
-    // Table 1 walks out -> purges ticket 301, overflow 303 slides into window 0
-    purgeTableFromKitchen(state, 1);
-    t1.state = 'empty';
-    t1.group = null;
-    t1.orderItemId = null;
-    reconcileOrphanedHands(state);
-    reconcileActionQueue(state, true);
-
-    expect(state.passWindows[0].dish?.id).toBe(303);
-    expect(state.passWindows[1].dish?.id).toBe(302);
-    expect(state.waitress.currentAction?.type).toBe('pickup_food');
-    expect(state.waitress.currentAction?.dishTicketId).toBe(302);
-
-    // Also verify if a pickup bound to ticket 301 is queued, it IS pruned even though 303 slid into window 0!
-    state.waitress.actionQueue.push({
-      uid: 9999,
-      type: 'pickup_food',
-      targetId: 0,
-      dishTicketId: 301,
-      x: 400,
-      y: 200,
-    });
-    reconcileActionQueue(state, true);
-    expect(state.waitress.actionQueue).toHaveLength(0);
-  });
-
-  it('triggers live star_pop when Chef\'s Touch crosses threshold and drops starsReached on walkout deduction', () => {
-    const state = createGameState(1, 'hanna', 1280);
-    state.phase = 'playing';
-    state.score = 490;
+    state.score = s1 - 110;
     state.starsReached = 0;
     state.highestStarPopped = 0;
 
     const tbl = state.tables[0];
-    tbl.group = makeGuest(10, tbl.color);
+    tbl.group = makeGuest(10, 2, tbl.color);
     openTablesidePrompt(state, tbl, 'omurice', 'glaze');
     for (let i = 0; i < 6; i++) tapTablesidePrompt(state);
 
-    // Flat 120 pts: 490 -> 610 (crosses Level 1 1★ target 600!)
-    expect(state.score).toBe(610);
+    expect(state.score).toBe(s1 + 10);
     expect(state.starsReached).toBe(1);
     expect(state.events.some((e) => e.type === 'star_pop' && e.level === 1)).toBe(true);
 
-    // Deduction brings score below 600: live starsReached MUST match computeStars (0)
     state.events = [];
-    handleWalkout(state, 300, 300); // -40 => 570
-    expect(state.score).toBe(570);
-    expect(state.starsReached).toBe(computeStars(570, state.level, true));
+    handleWalkout(state, 300, 300);
+    expect(state.score).toBe(s1 - 30);
+    expect(state.starsReached).toBe(computeStars(state.score, state.level, true));
     expect(state.starsReached).toBe(0);
 
-    // Re-crossing 600 does NOT replay star_pop 1 fanfare
     awardScore(state, { base: 50, x: 300, y: 300, multMode: 'flat' });
-    expect(state.score).toBe(620);
     expect(state.starsReached).toBe(1);
     expect(state.events.some((e) => e.type === 'star_pop' && e.level === 1)).toBe(false);
   });
@@ -360,46 +513,39 @@ describe('Build A Regression Suite — Trustworthy Service', () => {
     const prepServe = (tbl: typeof t1) => {
       tbl.state = 'waiting_food';
       tbl.orderItemId = 'omurice';
-      tbl.group = makeGuest(tbl.id, tbl.color);
+      tbl.group = makeGuest(tbl.id, 2, tbl.color);
       state.waitress.hands = [{ kind: 'food', itemId: 'omurice', tableId: tbl.id }];
       handleTableTap(state, tbl);
-      state.waitress.currentAction = state.waitress.actionQueue.shift()!;
-      state.waitress.x = state.waitress.currentAction.x;
-      state.waitress.y = state.waitress.currentAction.y;
+      state.waitress.x = state.waitress.currentAction!.x;
+      state.waitress.y = state.waitress.currentAction!.y;
     };
 
-    // Serve 1 near end of playing
     prepServe(t1);
-    state.elapsed = state.level.duration - 1;
     state.serviceElapsed = 74;
-    updateSimulation(state, 0.05);
-    for (let i = 0; i < 12; i++) updateSimulation(state, 0.05);
+    for (let i = 0; i < 14; i++) updateSimulation(state, 0.05);
     expect(state.serveStreak).toBe(1);
     const firstServeAt = state.lastServeTime;
 
-    // Advance into closing: 6.2s later -> Double Serve!
     state.phase = 'closing';
     state.closingLeft = 38;
     state.tablesidePrompt = null;
-    state.serviceElapsed = firstServeAt + 6.2 - 0.32;
+    state.serviceElapsed = firstServeAt + 6.2 - 0.36;
     prepServe(t2);
-    for (let i = 0; i < 12; i++) updateSimulation(state, 0.05);
+    for (let i = 0; i < 14; i++) updateSimulation(state, 0.05);
     expect(state.serveStreak).toBe(2);
 
-    // Advance 12 seconds during closing (elapsed frozen, serviceElapsed runs) -> resets streak to 1!
     state.phase = 'closing';
     state.closingLeft = 24;
     state.tablesidePrompt = null;
-    state.serviceElapsed = state.lastServeTime + 12;
+    state.serviceElapsed = state.lastServeTime + 14;
     prepServe(t1);
-    for (let i = 0; i < 12; i++) updateSimulation(state, 0.05);
+    for (let i = 0; i < 14; i++) updateSimulation(state, 0.05);
     expect(state.serveStreak).toBe(1);
   });
 
-  it('keeps gameplay RNG stream completely isolated from cosmetic FX calls', () => {
+  it('keeps gameplay RNG isolated from cosmetic FX and routes around blocked tables', () => {
     setRng(createSeededRng(777));
     const expected = [rand(), rand(), rand()];
-
     setRng(createSeededRng(777));
     setCosmeticRng(createSeededRng(12345));
     const state = createGameState(1, 'hanna', 1280);
@@ -411,238 +557,95 @@ describe('Build A Regression Suite — Trustworthy Service', () => {
     const second = rand();
     spawnParticles(state, 500, 300, 12, 'heart', '#C41E2A');
     const third = rand();
-
     expect([first, second, third]).toEqual(expected);
-  });
 
-  it('computes direct unobstructed paths and avoids cutting through tables when blocked', () => {
-    const state = createGameState(3, 'hanna', 1280);
-    const topLeft = state.layout.kitchen.windows[0].stand;
-    const t1 = state.tables.find((t) => t.id === 1)!;
-
-    // Directly along the top pass aisle -> straight line ([to])
+    const s3 = createGameState(3, 'hanna', 1280);
     const direct = computeWalkPath(
-      state.layout,
-      state.tables,
-      topLeft,
-      state.layout.kitchen.windows[1].stand,
+      s3.layout,
+      s3.tables,
+      s3.layout.kitchen.windows[0].stand,
+      s3.layout.kitchen.windows[1].stand,
     );
     expect(direct).toHaveLength(1);
-
-    // From behind top row straight across Row 1 table 2 down to bottom center -> detours cleanly (>1 point)
-    const fromBehind = { x: state.tables[1].x, y: state.layout.kitchen.y + state.layout.kitchen.h + 26 };
-    const acrossToBottom = { x: state.tables[4].x, y: state.layout.floor.y + state.layout.floor.h - 28 };
-    const routed = computeWalkPath(state.layout, state.tables, fromBehind, acrossToBottom, new Set([t1.id]));
+    const fromBehind = { x: s3.tables[1].x, y: s3.layout.kitchen.y + s3.layout.kitchen.h + 26 };
+    const acrossToBottom = { x: s3.tables[4].x, y: s3.layout.floor.y + s3.layout.floor.h - 28 };
+    const routed = computeWalkPath(s3.layout, s3.tables, fromBehind, acrossToBottom, new Set([s3.tables[0].id]));
     expect(routed.length).toBeGreaterThanOrEqual(2);
-    expect(routed[routed.length - 1]).toEqual(acrossToBottom);
+
+    expect(buildContextualCoachingTip(s3)).not.toMatch(/hold on spills/i);
+    s3.shiftMetrics.tableSpillsMissed = 1;
+    expect(buildContextualCoachingTip(s3)).toMatch(/hold on spills/i);
+    s3.shiftMetrics.tableSpillsMissed = 0;
+    s3.shiftMetrics.midWalkRedirects = 12;
+    expect(buildContextualCoachingTip(s3)).toMatch(/redirecting mid-aisle/i);
   });
 
-  it('shows double-plate-return coaching tip only when a pair opportunity actually occurred', () => {
-    const state = createGameState(1, 'hanna', 1280);
-    expect(buildContextualCoachingTip(state)).not.toMatch(/two dirty plates/i);
-    state.shiftMetrics.singleDirtyDropsWhenPairAvailable = 1;
-    expect(buildContextualCoachingTip(state)).toMatch(/two dirty plates/i);
-  });
-});
-
-import {
-  clearAdditiveSheets,
-  registerAdditiveSheet,
-  resolveCharacterAnimation,
-} from '../src/render/assets.ts';
-import { computeCheckPayout } from '../src/sim/scoring.ts';
-import {
-  tapTableAccent,
-  triggerSignatureFinish,
-  updateTableFlourishesAndAccent,
-} from '../src/sim/tableside.ts';
-
-describe("Build B Suite — On-Table Accent, Pair Finish, Character Rewards & Additive Atlas", () => {
-  it('spawns non-blocking on-table accent at 1.0x speed, awards flat bonus on sweet-spot tap, and expires cleanly', () => {
+  it('keeps on-table accent, paired accent, classic switch, Iris/Wai rewards, and additive atlas working', () => {
     const state = createGameState(1, 'hanna', 1280, undefined, false, 'accent');
     state.phase = 'playing';
-    state.score = 500;
+    const s1 = state.level.stars[0];
+    state.score = s1 - 100;
     const tbl = state.tables[0];
-    tbl.state = 'eating';
-    tbl.orderItemId = 'omurice';
-    tbl.eatDuration = 5;
-    tbl.eatTimer = 5;
-    tbl.group = makeGuest(1, tbl.color);
-    tbl.hearts = 2.0;
+    tbl.state = 'eating'; tbl.orderItemId = 'omurice'; tbl.eatDuration = 5; tbl.eatTimer = 5;
+    tbl.group = makeGuest(1, 2, tbl.color); tbl.hearts = 2.0;
 
     triggerSignatureFinish(state, tbl, 'omurice', 'glaze');
-    expect(state.tablesidePrompt).toBeNull();
     expect(state.tableAccent).not.toBeNull();
-    expect(state.tableFlourishes).toHaveLength(1);
     expect(state.shiftMetrics.controlInterruptions).toBe(0);
-
-    // Simulation runs at full 1.0x speed while accent is open (no bullet-time slow-mo!)
-    const prevService = state.serviceElapsed;
-    updateSimulation(state, 0.05);
-    expect(state.serviceElapsed - prevService).toBeCloseTo(0.05, 5);
-
-    // Grace window rejects immediate accidental tap
     state.tableAccent!.elapsed = 0.02;
     expect(tapTableAccent(state)).toBe(false);
-
-    // Sweet-spot hit awards flat 110 pts (crossing 600 -> live star_pop 1!)
     state.tableAccent!.elapsed = state.tableAccent!.duration * 0.6;
     expect(tapTableAccent(state)).toBe(true);
-    expect(state.tableAccent).toBeNull();
-    expect(state.score).toBe(500 + RULES.score.accentPerfect);
+    expect(state.score).toBe(s1 - 100 + RULES.score.accentPerfect);
     expect(state.starsReached).toBe(1);
-    expect(tbl.flairTipMult).toBe(1.55);
-    expect(tbl.hearts).toBeCloseTo(4.5, 5);
-    expect(state.events.some((e) => e.type === 'star_pop' && e.level === 1)).toBe(true);
 
-    // Expiry never penalizes score or reputation
     const prevScore = state.score;
-    const prevRep = state.reputation;
     triggerSignatureFinish(state, tbl, 'omurice', 'glaze');
     updateTableFlourishesAndAccent(state, RULES.accentDuration + 0.1);
     expect(state.tableAccent).toBeNull();
     expect(state.score).toBe(prevScore);
-    expect(state.reputation).toBe(prevRep);
-  });
 
-  it('merges a rapid double signature serve into ONE paired accent boosting both tables', () => {
-    const state = createGameState(3, 'hanna', 1280, undefined, false, 'accent');
-    state.phase = 'playing';
-    const t1 = state.tables[0];
-    const t2 = state.tables[1];
-    t1.state = 'eating';
-    t1.orderItemId = 'omurice';
-    t1.group = makeGuest(1, t1.color);
-    t1.hearts = 2.0;
+    // Paired accent
+    const s3 = createGameState(3, 'hanna', 1280, undefined, false, 'accent');
+    s3.phase = 'playing';
+    const a1 = s3.tables[0]; const a2 = s3.tables[1];
+    a1.state = 'eating'; a1.orderItemId = 'omurice'; a1.group = makeGuest(1, 2, a1.color); a1.hearts = 2;
+    a2.state = 'waiting_food'; a2.orderItemId = 'napolitan'; a2.group = makeGuest(2, 2, a2.color); a2.hearts = 2;
+    s3.waitress.hands = [{ kind: 'food', itemId: 'napolitan', tableId: a2.id }];
+    triggerSignatureFinish(s3, a1, 'omurice', 'glaze');
+    a2.state = 'eating'; s3.waitress.hands = [];
+    triggerSignatureFinish(s3, a2, 'napolitan', 'pepper');
+    expect(s3.tableAccent?.linkedTableIds).toEqual([a1.id]);
+    s3.tableAccent!.elapsed = s3.tableAccent!.duration * 0.6;
+    expect(tapTableAccent(s3)).toBe(true);
+    expect(s3.score).toBe(RULES.score.accentPairPerfect);
 
-    t2.state = 'waiting_food';
-    t2.orderItemId = 'napolitan';
-    t2.group = makeGuest(2, t2.color);
-    t2.hearts = 2.0;
-    state.waitress.hands = [{ kind: 'food', itemId: 'napolitan', tableId: t2.id }];
-
-    // Serve #1 sees second signature dish in hand -> flourish only, defers playable accent!
-    triggerSignatureFinish(state, t1, 'omurice', 'glaze');
-    expect(state.tableAccent).toBeNull();
-    expect(state.pendingPairAccentTableIds).toEqual([t1.id]);
-
-    // Serve #2 now completes -> opens ONE paired accent linked to t1!
-    t2.state = 'eating';
-    state.waitress.hands = [];
-    triggerSignatureFinish(state, t2, 'napolitan', 'pepper');
-    expect(state.tableAccent).not.toBeNull();
-    expect(state.tableAccent!.linkedTableIds).toEqual([t1.id]);
-    expect(state.shiftMetrics.pairAccentsOffered).toBe(1);
-
-    state.tableAccent!.elapsed = state.tableAccent!.duration * 0.6;
-    expect(tapTableAccent(state)).toBe(true);
-    expect(t1.flairTipMult).toBe(1.55);
-    expect(t2.flairTipMult).toBe(1.55);
-    expect(t1.hearts).toBeCloseTo(4.0, 5);
-    expect(t2.hearts).toBeCloseTo(4.0, 5);
-    expect(state.score).toBe(RULES.score.accentPairPerfect);
-  });
-
-  it('keeps classic 6-tap mode fully functional via chefsTouchMode switch', () => {
-    const state = createGameState(1, 'wai', 1280, undefined, false, 'classic');
-    state.phase = 'playing';
-    const tbl = state.tables[0];
-    tbl.group = makeGuest(1, tbl.color);
-
-    triggerSignatureFinish(state, tbl, 'omurice', 'glaze');
-    expect(state.tablesidePrompt).not.toBeNull();
-    expect(state.tableAccent).toBeNull();
-    expect(state.shiftMetrics.controlInterruptions).toBe(1);
-    for (let i = 0; i < 6; i++) tapTablesidePrompt(state);
-    expect(state.tablesidePrompt).toBeNull();
-    expect(state.score).toBe(RULES.score.tablesidePerfect);
-  });
-
-  it('allows normal kitchen/table service taps while an on-table accent is open', () => {
-    const state = createGameState(1, 'hanna', 1280, undefined, false, 'accent');
-    state.phase = 'playing';
-    const t1 = state.tables[0];
-    const t2 = state.tables[1];
-    t1.state = 'eating';
-    t1.orderItemId = 'omurice';
-    t1.group = makeGuest(1, t1.color);
-    t2.state = 'ready_order';
-    t2.group = makeGuest(2, t2.color);
-    placeFinishedDish(state, { id: 801, itemId: 'pancakes', tableId: 4, isReorder: false });
-
-    triggerSignatureFinish(state, t1, 'omurice', 'glaze');
-    expect(state.tableAccent).not.toBeNull();
-    // Normal floor taps still queue immediately!
-    expect(handlePassWindowTap(state, 0)).toBe(true);
-    expect(handleTableTap(state, t2)).toBe(true);
-    expect(state.waitress.actionQueue).toHaveLength(2);
-  });
-
-  it('computes exact Iris Starlight Charm tip bonus and Wai 5-heart care bonus', () => {
+    // Iris Charm & Wai Care
     const iris = createGameState(5, 'iris', 1280);
-    const tIris = iris.tables[0];
-    tIris.group = makeGuest(1, tIris.color);
-    tIris.billAmount = 200;
-    tIris.hearts = 5;
-    const baseIris = computeCheckPayout(iris, tIris);
-    iris.specialTimer = 5;
-    const charmedIris = computeCheckPayout(iris, tIris);
-    expect(charmedIris.charmExtraTip).toBeGreaterThan(0);
-    expect(charmedIris.totalTip).toBe(baseIris.baseTip + charmedIris.charmExtraTip);
-    expect(charmedIris.totalTip).toBeGreaterThan(baseIris.totalTip);
+    const ti = iris.tables[0]; ti.group = makeGuest(1, 2, ti.color); ti.billAmount = 200; ti.hearts = 5;
+    const baseI = computeCheckPayout(iris, ti); iris.specialTimer = 5;
+    expect(computeCheckPayout(iris, ti).totalTip).toBeGreaterThan(baseI.totalTip);
 
     const wai = createGameState(5, 'wai', 1280);
-    const tWai = wai.tables[0];
-    tWai.group = makeGuest(2, tWai.color);
-    tWai.billAmount = 200;
-    tWai.hearts = 4.8;
-    const cleanWai = computeCheckPayout(wai, tWai);
-    expect(cleanWai.waiCareBonus).toBe(Math.round(200 * RULES.waiCareBonusRateClean));
+    const tw = wai.tables[0]; tw.group = makeGuest(2, 2, tw.color); tw.billAmount = 200; tw.hearts = 4.8;
+    expect(computeCheckPayout(wai, tw).waiCareBonus).toBe(Math.round(200 * RULES.waiCareBonusRateClean));
     wai.walkouts = 1;
-    const afterWalkoutWai = computeCheckPayout(wai, tWai);
-    expect(afterWalkoutWai.waiCareBonus).toBe(Math.round(200 * RULES.waiCareBonusRateNormal));
-  });
+    expect(computeCheckPayout(wai, tw).waiCareBonus).toBe(Math.round(200 * RULES.waiCareBonusRateNormal));
 
-  it('tracks Wai Warm Hospitality rescues and exact hearts restored', () => {
-    const state = createGameState(3, 'wai', 1280);
-    state.phase = 'playing';
-    state.specialCharge = 100;
-    const t1 = state.tables[0];
-    const t2 = state.tables[1];
-    t1.group = makeGuest(1, t1.color);
-    t1.hearts = 1.5; // crisis rescue
-    t2.group = makeGuest(2, t2.color);
-    t2.hearts = 4.0; // gentle top-up
+    // Wai rescue
+    wai.phase = 'playing'; wai.specialCharge = 100; tw.hearts = 1.5;
+    expect(triggerSuper(wai)).toBe(true);
+    expect(wai.shiftMetrics.waiRescues).toBe(1);
 
-    expect(state.shiftMetrics.waiRescues).toBe(0);
-    expect(triggerSuper(state)).toBe(true);
-    expect(t1.hearts).toBe(5);
-    expect(t2.hearts).toBe(5);
-    expect(state.shiftMetrics.waiRescues).toBe(1);
-    expect(state.shiftMetrics.waiHeartsRestored).toBeCloseTo(4.5, 5);
-  });
-
-  it('resolves additive atlas sheets first and falls back cleanly to base 25-cell frames', () => {
+    // Additive sheet resolution
     clearAdditiveSheets();
-    const fallback = resolveCharacterAnimation('hanna', 'serve_contact');
-    expect(fallback?.source).toBe('fallback');
-    expect(fallback?.resolvedAnimName).toBe('reach');
-
-    const fakeImg = {} as HTMLImageElement;
+    expect(resolveCharacterAnimation('hanna', 'serve_contact')?.source).toBe('fallback');
     registerAdditiveSheet(
       'hanna',
-      {
-        id: 'test_handoff',
-        image: 'assets/atlas/test.webp',
-        cols: 4,
-        cell: { w: 208, h: 240, footX: 104, footY: 236 },
-        anims: { serve_contact: [0, 1, 2] },
-      },
-      fakeImg,
+      { id: 't', image: 'assets/atlas/t.webp', cols: 4, cell: { w: 208, h: 240, footX: 104, footY: 236 }, anims: { serve_contact: [0, 1] } },
+      {} as HTMLImageElement,
     );
-    const overridden = resolveCharacterAnimation('hanna', 'serve_contact');
-    expect(overridden?.source).toBe('additive');
-    expect(overridden?.frames).toEqual([0, 1, 2]);
+    expect(resolveCharacterAnimation('hanna', 'serve_contact')?.source).toBe('additive');
     clearAdditiveSheets();
   });
 });

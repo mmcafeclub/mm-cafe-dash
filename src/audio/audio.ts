@@ -369,6 +369,34 @@ class ArcadeAudio {
       this.tone(n, 0.22, 'triangle', 0.065, i * 0.14);
     });
   }
+
+  scrubTick(): void {
+    // Soft cloth swoosh tick while holding to clean
+    this.tone(680, 0.055, 'triangle', 0.028, 0, 980);
+    this.tone(1120, 0.04, 'sine', 0.016, 0.03, 860);
+  }
+
+  cleanDone(): void {
+    this.tone(783.99, 0.08, 'triangle', 0.075, 0);
+    this.tone(1046.5, 0.11, 'sine', 0.075, 0.05);
+    this.tone(1567.98, 0.2, 'triangle', 0.068, 0.1);
+  }
+
+  spillSpawn(): void {
+    this.tone(360, 0.09, 'sine', 0.06, 0, 210);
+    this.tone(240, 0.12, 'triangle', 0.045, 0.06, 170);
+  }
+
+  slip(): void {
+    this.tone(520, 0.1, 'triangle', 0.07, 0, 240);
+    this.tone(260, 0.14, 'sawtooth', 0.036, 0.07, 420);
+  }
+
+  orderSeatTap(idx = 0): void {
+    const scale = [523.25, 587.33, 659.25, 783.99, 880, 1046.5];
+    const n = scale[Math.min(scale.length - 1, Math.max(0, idx))];
+    this.tone(n, 0.08, 'triangle', 0.075, 0, n * 1.08);
+  }
 }
 
 export const sound = new ArcadeAudio();

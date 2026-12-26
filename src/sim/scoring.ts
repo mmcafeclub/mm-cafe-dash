@@ -27,7 +27,9 @@ export function computeCheckPayout(
   const matchTipMult = tbl.colorMatched ? 1.15 : 1.0;
   const favMult = tbl.group?.favoriteId ? RULES.favoriteTipMult : 1.0;
   const guestTip = tbl.group?.spec.tip ?? 1.0;
-  const baseTipMult = guestTip * state.character.stats.tip * matchTipMult * tbl.flairTipMult * favMult;
+  const spillMult = tbl.spillPenaltyApplied ? 0.75 : 1.0;
+  const baseTipMult =
+    guestTip * state.character.stats.tip * matchTipMult * tbl.flairTipMult * favMult * spillMult;
   const baseTip = Math.round(tbl.billAmount * RULES.tipRate * ratio * baseTipMult);
 
   const charmActive =

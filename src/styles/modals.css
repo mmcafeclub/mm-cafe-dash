@@ -112,6 +112,9 @@
 .results-ribbon.fail {
   background: linear-gradient(180deg, #DC2A38 0%, #8E1B22 100%);
 }
+.results-ribbon.almost {
+  background: linear-gradient(180deg, #E39A3B 0%, #A65E14 100%);
+}
 
 .results-split {
   flex: 1;
@@ -235,7 +238,7 @@
   position: relative;
   width: 100%;
   height: 12px;
-  margin-top: 8px;
+  margin-top: 18px;
   border-radius: 999px;
   background: #E7DAC7;
   border: 2px solid var(--mm-ink);
@@ -258,6 +261,32 @@
 .res-pin.lit {
   color: #F6C95B;
   transform: translate(-50%, -50%) scale(1.25);
+}
+.res-pin.pass-pin {
+  font-size: 18px;
+  color: #9F6F6F;
+}
+.res-pin.pass-pin::after {
+  content: '3★ PASS';
+  position: absolute;
+  top: -15px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: var(--mm-crimson);
+  color: var(--mm-gold-bright);
+  font-size: 8px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+.res-pin.pass-pin.lit {
+  color: #F6C95B;
+  transform: translate(-50%, -50%) scale(1.38);
+}
+.res-pin.pass-pin.lit::after {
+  background: var(--mm-sage);
+  color: #FFFFFF;
 }
 .results-target-label {
   margin-top: 7px;

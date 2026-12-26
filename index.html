@@ -202,7 +202,7 @@
                 <div id="hud-star-fill" class="hud-star-fill"></div>
                 <span id="hud-pin-1" class="star-pin">★</span>
                 <span id="hud-pin-2" class="star-pin">★</span>
-                <span id="hud-pin-3" class="star-pin">★</span>
+                <span id="hud-pin-3" class="star-pin pass-pin" title="3★ unlocks next shift">★</span>
                 <span id="hud-pin-4" class="star-pin">★</span>
                 <span id="hud-pin-5" class="star-pin">★</span>
               </div>
@@ -213,7 +213,7 @@
             <span id="hud-stage-pill" class="hud-stage-pill">STAGE 1</span>
             <div id="hud-timer-pill" class="hud-timer-pill">
               <span class="timer-ic">⏱</span>
-              <span id="hud-timer" class="hud-timer-val tabular">01:15</span>
+              <span id="hud-timer" class="hud-timer-val tabular">01:40</span>
             </div>
             <div id="hud-combo-wrap" class="hud-combo-wrap hidden">
               <div class="hud-combo-top">
@@ -235,13 +235,8 @@
           </div>
         </div>
 
-        <!-- Bottom-Right Mobile Thumb Control Deck -->
+        <!-- Bottom-Right Mobile Thumb Control Deck (direct steering: no undo/queue!) -->
         <div id="thumb-deck" class="thumb-deck">
-          <button id="btn-undo" type="button" class="undo-pill-btn" disabled aria-label="Undo last queued action">
-            <span>↩ UNDO</span>
-            <span id="undo-count" class="undo-count hidden tabular">0</span>
-          </button>
-
           <div class="hud-tray-pill" aria-label="Serving Tray">
             <button id="tray-slot-0" type="button" class="tray-orb" aria-label="Tray slot 1"><span class="tray-empty-dot"></span></button>
             <button id="tray-slot-1" type="button" class="tray-orb" aria-label="Tray slot 2"><span class="tray-empty-dot"></span></button>
@@ -255,6 +250,20 @@
             <span id="super-orb-icon" class="super-orb-icon">⚡</span>
             <span id="super-orb-pct" class="super-orb-pct tabular">0%</span>
           </button>
+        </div>
+
+        <!-- Floating Multi-Guest Table Order Dialog (no dark blackout so floor stays visible!) -->
+        <div id="order-dialog" class="order-dialog hidden" role="dialog" aria-label="Take table order">
+          <div class="order-dialog-card">
+            <div class="order-dialog-head">
+              <div class="order-dialog-meta">
+                <strong id="order-dialog-title" class="order-dialog-title">TABLE 1 · ORDER</strong>
+                <span id="order-dialog-sub" class="order-dialog-sub">Tap each guest to take order (0/2)</span>
+              </div>
+              <button id="btn-order-close" type="button" class="order-dialog-close" aria-label="Close order dialog">✕</button>
+            </div>
+            <div id="order-dialog-layout" class="order-dialog-layout layout-2"></div>
+          </div>
         </div>
 
         <!-- Tableside Finishing Interactive Tap-Burst Overlay (Western Signature Mechanic) -->
@@ -360,7 +369,7 @@
                   <div id="results-target-fill" class="results-target-fill"></div>
                   <span id="res-pin-1" class="res-pin">★</span>
                   <span id="res-pin-2" class="res-pin">★</span>
-                  <span id="res-pin-3" class="res-pin">★</span>
+                  <span id="res-pin-3" class="res-pin pass-pin" title="3★ unlocks next shift">★</span>
                   <span id="res-pin-4" class="res-pin">★</span>
                   <span id="res-pin-5" class="res-pin">★</span>
                 </div>

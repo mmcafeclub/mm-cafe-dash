@@ -1,11 +1,15 @@
 import { GUEST_TYPES, HEART_DRAIN, MENU, RULES } from '../core/config.ts';
 import type { GameState, GuestTypeId, SeenTips, TableColor } from '../core/types.ts';
 import {
+  awardScore,
+  addFloat,
   beginTask,
+  closeOrderDialog,
+  completeCleaningTask,
   finishTask,
   grantPoints,
   holdPose,
-  reconcileActionQueue,
+  reconcileCurrentAction,
   reconcileOrphanedHands,
   restoreHearts,
   sayLine,
@@ -47,6 +51,18 @@ function pickWalkDirection(vx: number, vy: number): { dir: string; anim: string;
     case 7: return { dir: 'NE', anim: 'walk_ne', flipX: false };
     default: return { dir: 'S', anim: 'walk_s', flipX: false };
   }
+}
+
+function pickReorderSeatIndices(size: number): number[] {
+  if (size <= 1) return [0];
+  if (size <= 3) return [randInt(0, size - 1)];
+  const first = randInt(0, size - 1);
+  let second = randInt(0, size - 1);
+  let guard = 0;
+  while (second === first && guard++ < 12) {
+    second = randInt(0, size - 1);
+  }
+  return first === second ? [first] : [first, second].sort((a, b) => a - b);
 }
 
 export function spawnGroup(state: GameState): boolean {
@@ -119,6 +135,9 @@ export function handleWalkout(state: GameState, x: number, y: number): boolean {
     state.tablesidePrompt = null;
     state.tableAccent = null;
     state.tableFlourishes = [];
+    state.orderDialog = null;
+    state.activeHoldTarget = null;
+    state.waitress.cleaning = null;
     state.events.push({ type: 'stage_end', flag: false, value: 0 });
     return true;
   }
@@ -165,6 +184,39 @@ export function updateParticlesAndEffects(state: GameState, dt: number): void {
   }
 }
 
+export function spawnFloorSpill(state: GameState, anchorIdx?: number): boolean {
+  const anchors = state.layout.floorSpillAnchors;
+  if (!anchors.length) return false;
+
+  const used = new Set(state.floorSpills.map((s) => s.anchorIndex));
+  let chosenIdx = anchorIdx;
+  if (chosenIdx === undefined || !anchors[chosenIdx] || used.has(chosenIdx)) {
+    const candidates = anchors
+      .map((a, idx) => ({ a, idx }))
+      .filter(({ a, idx }) => !used.has(idx) && Math.hypot(state.waitress.x - a.x, state.waitress.y - a.y) >= 90);
+    if (!candidates.length) return false;
+    chosenIdx = randChoice(candidates).idx;
+  }
+  const anchor = anchors[chosenIdx];
+  const sp = {
+    id: nextUid(),
+    anchorIndex: chosenIdx,
+    x: anchor.x,
+    y: anchor.y,
+    stand: anchor.stand,
+    cleanProgress: 0,
+    lifeLeft: RULES.floorSpillLifetime,
+    maxLife: RULES.floorSpillLifetime,
+    kind: randChoice(['coffee', 'syrup', 'tea'] as const),
+  };
+  state.floorSpills.push(sp);
+  state.floorSpillsSpawnedCount += 1;
+  state.floorSpillCooldown = 34;
+  addFloat(state, sp.x, sp.y - 26, 'FLOOR SPILL!', '#B87A14', 16, true);
+  state.events.push({ type: 'spill_spawn', x: sp.x, y: sp.y });
+  return true;
+}
+
 export function updateSimulation(state: GameState, rawDt: number, seenTips?: SeenTips): void {
   // Smooth rolling score odometer
   if (state.displayScore !== state.score) {
@@ -208,10 +260,14 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
     return;
   }
 
-  // Classic 6-tap prompt slows shift underneath; on-table accent runs at full 1.0x real-time speed!
+  // Classic 6-tap prompt uses 0.25x bullet-time; Multi-Guest Order Dialog uses 0.7x gentle slow-mo!
   updateTablesidePrompt(state, rawDt);
   const speedScale = state.qaMode ? 1.5 : 1.0;
-  const dt = rawDt * (state.tablesidePrompt ? RULES.tablesideSlowMo : speedScale);
+  const dt =
+    rawDt *
+    (state.tablesidePrompt
+      ? RULES.tablesideSlowMo
+      : speedScale * (state.orderDialog ? RULES.orderDialogSlowMo : 1.0));
 
   // Continuous service clock runs through BOTH 'playing' and 'closing' (never pause/countdown/ended).
   state.serviceElapsed += dt;
@@ -219,10 +275,22 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
 
   const ch = state.character;
   const lv = state.level;
+  const w = state.waitress;
   const heartsFrozen = (ch.special.id === 'hospitality' && state.specialTimer > 0) || state.feverTimer > 0;
 
   if (state.specialCharge >= 100 && state.specialTimer <= 0) {
     state.shiftMetrics.specialReadyUnusedSeconds += dt;
+  }
+
+  if (w.slipTimer > 0) w.slipTimer = Math.max(0, w.slipTimer - dt);
+  if (w.slipImmunityTimer > 0) w.slipImmunityTimer = Math.max(0, w.slipImmunityTimer - dt);
+
+  // Close stale order dialog if its table vanished or changed state
+  if (state.orderDialog) {
+    const dtbl = state.tables.find((t) => t.id === state.orderDialog!.tableId);
+    if (!dtbl || (dtbl.state !== 'ready_order' && dtbl.state !== 'ready_reorder')) {
+      closeOrderDialog(state);
+    }
   }
 
   // Phase clock & arrivals
@@ -238,7 +306,7 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
     }
     if (state.timeLeft <= 0) {
       state.phase = 'closing';
-      state.closingLeft = state.qaMode ? 10 : RULES.closingGrace;
+      state.closingLeft = state.qaMode ? 14 : RULES.closingGrace;
       state.events.push({ type: 'closing' });
       state.events.push({ type: 'banner', text: 'LAST ORDERS!' });
     }
@@ -253,9 +321,16 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
       state.tablesidePrompt = null;
       state.tableAccent = null;
       state.tableFlourishes = [];
+      state.orderDialog = null;
+      state.activeHoldTarget = null;
+      w.cleaning = null;
       state.finalStars = computeStars(state.score, lv, true);
       state.starsReached = state.finalStars;
-      state.events.push({ type: 'stage_end', flag: state.finalStars >= 1, value: state.finalStars });
+      state.events.push({
+        type: 'stage_end',
+        flag: state.finalStars >= RULES.unlockMinStars,
+        value: state.finalStars,
+      });
       return;
     }
   }
@@ -298,7 +373,7 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
         const tbl = state.tables.find((t) => t.id === wg.tableId);
         if (tbl && tbl.state === 'walking_in') {
           tbl.state = 'browsing';
-          tbl.menuTimer = randRange(wg.group.spec.menu[0], wg.group.spec.menu[1]);
+          tbl.menuTimer = randRange(wg.group.spec.menu[0], wg.group.spec.menu[1]) * RULES.menuBrowseScale;
         }
       }
       state.walkingGuests.splice(i, 1);
@@ -332,7 +407,7 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
   // Realistic 2-Window Kitchen Pass
   updateKitchen(state, dt);
 
-  // Table lifecycle
+  // Table lifecycle & Table Spills (Stages 4–10)
   for (const tbl of state.tables) {
     if (tbl.pulseTimer > 0) tbl.pulseTimer = Math.max(0, tbl.pulseTimer - dt);
     if (tbl.squashTimer > 0) tbl.squashTimer = Math.max(0, tbl.squashTimer - dt);
@@ -351,7 +426,8 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
       tbl.state === 'waiting_food' ||
       tbl.state === 'ready_check'
     ) {
-      if (!heartsFrozen && tbl.group) {
+      const orderingThisTable = state.orderDialog?.tableId === tbl.id;
+      if (!heartsFrozen && !orderingThisTable && tbl.group) {
         const baseSec =
           tbl.state === 'waiting_food'
             ? HEART_DRAIN.waiting
@@ -363,6 +439,7 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
       }
       if (tbl.hearts <= 0) {
         purgeTableFromKitchen(state, tbl.id);
+        if (state.orderDialog?.tableId === tbl.id) closeOrderDialog(state);
         const tx = tbl.x;
         const ty = tbl.y;
         tbl.state = 'empty';
@@ -373,22 +450,92 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
         tbl.flairTipMult = 1.0;
         tbl.flairQuality = 'none';
         tbl.reactionTimer = 0;
+        tbl.cleanProgress = 0;
+        tbl.spill = null;
+        tbl.hadSpillThisVisit = false;
+        tbl.spillPenaltyApplied = false;
+        tbl.orderedSeatIndices = [];
+        tbl.reorderSeatIndices = [];
         reconcileOrphanedHands(state);
-        // Reconcile strictly by target kind + dish ticket identity (never cancels unrelated window index!).
-        reconcileActionQueue(state, true);
+        reconcileCurrentAction(state, true);
         if (handleWalkout(state, tx, ty - 56)) return;
       }
     } else if (tbl.state === 'eating' && tbl.group) {
-      // Cosmetic rising steam uses independent cosmetic RNG stream
       if (tbl.orderItemId && MENU[tbl.orderItemId].hot && cosmeticRand() < dt * 2.2) {
         spawnParticles(state, tbl.x + cosmeticRange(-8, 8), tbl.y - 12, 1, 'steam', 'rgba(255,250,240,0.7)');
       }
-      tbl.eatTimer -= dt;
+
+      // Optional Table Spill roll during mid-meal (Stages 4–10, never during closing!)
+      const eatProg = 1 - tbl.eatTimer / Math.max(0.1, tbl.eatDuration);
+      if (
+        state.phase === 'playing' &&
+        !tbl.hadSpillThisVisit &&
+        !tbl.spill &&
+        lv.tableSpillChance > 0 &&
+        eatProg >= 0.22 &&
+        eatProg <= 0.55 &&
+        tbl.eatTimer >= 4.2
+      ) {
+        const activeSpills = state.tables.filter((t) => t.spill !== null).length;
+        if (activeSpills < lv.maxActiveTableSpills && rand() < dt * lv.tableSpillChance * 0.45) {
+          const left = Math.max(4, tbl.eatTimer);
+          tbl.spill = {
+            progress: 0,
+            timer: left,
+            maxTimer: left,
+            kind: randChoice(['coffee', 'sauce', 'drink']),
+          };
+          tbl.hadSpillThisVisit = true;
+          addFloat(state, tbl.x, tbl.y - 68, 'SPILL!', '#B87A14', 17, true);
+          state.events.push({ type: 'spill_spawn', x: tbl.x, y: tbl.y });
+        }
+      }
+
+      // Uncleaned table spill slowly drains extra patience; pause meal timer while actively scrubbing
+      const activelyCleaningThis = Boolean(
+        tbl.spill &&
+          w.cleaning?.kind === 'table_spill' &&
+          w.cleaning.targetId === tbl.id &&
+          w.cleaning.active,
+      );
+      if (tbl.spill && !activelyCleaningThis) {
+        if (!heartsFrozen) tbl.hearts = Math.max(0.25, tbl.hearts - dt * 0.14);
+        tbl.spill.timer = Math.max(0, tbl.spill.timer - dt);
+      }
+
+      if (!activelyCleaningThis) {
+        tbl.eatTimer -= dt;
+      }
       if (tbl.eatTimer <= 0) {
+        if (tbl.spill) {
+          tbl.spill = null;
+          tbl.spillPenaltyApplied = true;
+          tbl.hearts = Math.max(0.5, tbl.hearts - 1.0);
+          state.shiftMetrics.tableSpillsMissed += 1;
+          awardScore(state, {
+            base: RULES.score.tableSpillPenalty,
+            x: tbl.x,
+            y: tbl.y - 72,
+            multMode: 'flat',
+            customLabel: `MESSY TABLE ${RULES.score.tableSpillPenalty}`,
+            color: '#C41E2A',
+            size: 16,
+            isStamp: true,
+          });
+          if (w.cleaning?.kind === 'table_spill' && w.cleaning.targetId === tbl.id) {
+            w.cleaning = null;
+            w.currentAction = null;
+            state.activeHoldTarget = null;
+          }
+          reconcileCurrentAction(state, false);
+        }
+
         const canReorder = lv.allowReorders && tbl.reordersDone < tbl.group.spec.maxReorders;
         if (canReorder && rand() < tbl.group.spec.reorder) {
           tbl.state = 'ready_reorder';
           tbl.reordersDone += 1;
+          tbl.orderedSeatIndices = [];
+          tbl.reorderSeatIndices = pickReorderSeatIndices(tbl.group.size);
           restoreHearts(tbl, 1.6);
           tbl.pulseTimer = 0.4;
           state.events.push({ type: 'reorder' });
@@ -401,24 +548,158 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
     }
   }
 
-  // Waitress movement & 8-dir animation with honest aisle-corner pathfinding
-  const w = state.waitress;
+  // Rare Floor Spills (Stages 7–10, never during closing)
+  if (
+    state.phase === 'playing' &&
+    lv.floorSpillMaxPerShift > 0 &&
+    state.floorSpillsSpawnedCount < lv.floorSpillMaxPerShift &&
+    state.floorSpills.length < 1
+  ) {
+    state.floorSpillCooldown -= dt;
+    if (state.floorSpillCooldown <= 0 && rand() < (lv.floorSpillChancePerMin / 60) * dt * 2.5) {
+      spawnFloorSpill(state);
+    }
+  }
+
+  for (let i = state.floorSpills.length - 1; i >= 0; i--) {
+    const sp = state.floorSpills[i];
+    const activelyCleaningThis =
+      w.cleaning?.kind === 'floor_spill' && w.cleaning.targetId === sp.id && w.cleaning.active;
+    if (!activelyCleaningThis) {
+      sp.lifeLeft -= dt;
+    }
+
+    // Slip hazard check when waitress runs across an uncleaned floor puddle
+    if (
+      w.moving &&
+      w.slipTimer <= 0 &&
+      w.slipImmunityTimer <= 0 &&
+      !(w.currentAction?.type === 'clean_floor_spill' && w.currentAction.targetId === sp.id) &&
+      Math.hypot(w.x - sp.x, w.y - sp.y) <= 34
+    ) {
+      w.slipTimer = RULES.slipDuration;
+      w.slipImmunityTimer = RULES.slipImmunityDuration;
+      state.shiftMetrics.floorSlips += 1;
+      addFloat(state, w.x, w.y - 94, 'WHOA! SLIP!', '#C41E2A', 17, true);
+      state.shakeTimer = Math.max(state.shakeTimer, 0.14);
+      state.shakeMag = Math.max(state.shakeMag, 3.5);
+      state.events.push({ type: 'slip', x: w.x, y: w.y });
+    }
+
+    if (sp.lifeLeft <= 0) {
+      state.floorSpills.splice(i, 1);
+      state.shiftMetrics.floorSpillsMissed += 1;
+      awardScore(state, {
+        base: RULES.score.floorSpillPenalty,
+        x: sp.x,
+        y: sp.y - 24,
+        multMode: 'flat',
+        customLabel: `SLIP HAZARD ${RULES.score.floorSpillPenalty}`,
+        color: '#C41E2A',
+        size: 16,
+        isStamp: true,
+      });
+      if (w.cleaning?.kind === 'floor_spill' && w.cleaning.targetId === sp.id) {
+        w.cleaning = null;
+        w.currentAction = null;
+        state.activeHoldTarget = null;
+      }
+      reconcileCurrentAction(state, false);
+    }
+  }
+
+  // Waitress speech & linger pose timers
   if (w.speech) {
     w.speech.timer -= dt;
     if (w.speech.timer <= 0) w.speech = null;
   }
-  if (w.poseTimer > 0) {
+  if (!w.cleaning && !state.orderDialog && w.poseTimer > 0) {
     w.poseTimer -= dt;
     if (w.poseTimer <= 0) w.poseAnim = null;
   }
 
-  if (!w.currentAction && w.actionQueue.length > 0) {
-    w.currentAction = w.actionQueue.shift()!;
-    w.activePath = [];
-    w.activePathKey = '';
-  }
+  // Active Hold-to-Clean tick (zero decay when released; animation freezes cleanly!)
+  if (w.cleaning) {
+    const c = w.cleaning;
+    let valid = w.hands.length < RULES.handSlots;
+    let curProgress = 0;
+    let baseDuration: number = RULES.busCleanDuration;
+    let fxX = w.x;
+    let fxY = w.y - 24;
 
-  if (w.currentAction) {
+    if (c.kind === 'table_dirty') {
+      const tbl = state.tables.find((t) => t.id === c.targetId);
+      if (!tbl || tbl.state !== 'dirty') valid = false;
+      else {
+        curProgress = tbl.cleanProgress;
+        baseDuration = RULES.busCleanDuration;
+        fxX = tbl.x;
+        fxY = tbl.y;
+      }
+    } else if (c.kind === 'table_spill') {
+      const tbl = state.tables.find((t) => t.id === c.targetId);
+      if (!tbl || !tbl.spill) valid = false;
+      else {
+        curProgress = tbl.spill.progress;
+        baseDuration = RULES.tableSpillCleanDuration;
+        fxX = tbl.x;
+        fxY = tbl.y;
+      }
+    } else {
+      const sp = state.floorSpills.find((s) => s.id === c.targetId);
+      if (!sp) valid = false;
+      else {
+        curProgress = sp.cleanProgress;
+        baseDuration = RULES.floorSpillCleanDuration;
+        fxX = sp.x;
+        fxY = sp.y;
+      }
+    }
+
+    if (!valid) {
+      w.cleaning = null;
+      w.currentAction = null;
+      state.activeHoldTarget = null;
+    } else {
+      c.active = Boolean(
+        state.activeHoldTarget &&
+          state.activeHoldTarget.kind === c.kind &&
+          state.activeHoldTarget.targetId === c.targetId,
+      );
+      w.moving = false;
+
+      if (c.active) {
+        const rushTaskMult = ch.special.id === 'rush' && state.specialTimer > 0 ? 0.72 : 1.0;
+        const effectiveDur = Math.max(0.45, baseDuration * ch.stats.busTime * rushTaskMult);
+        const nextProgress = Math.min(1.0, curProgress + dt / effectiveDur);
+        c.animPhase += dt;
+        c.scrubSfxTimer -= dt;
+        if (c.scrubSfxTimer <= 0) {
+          c.scrubSfxTimer = 0.26;
+          state.events.push({ type: 'scrub_tick', x: fxX, y: fxY });
+          const color = ch.id === 'hanna' ? '#F6C95B' : ch.id === 'iris' ? '#EA7484' : '#4F8A6E';
+          const kind = ch.id === 'wai' ? 'heart' : ch.id === 'iris' ? 'star' : 'sparkle';
+          spawnParticles(state, fxX + cosmeticRange(-16, 16), fxY + cosmeticRange(-8, 6), 2, kind, color);
+        }
+
+        if (c.kind === 'table_dirty') {
+          const tbl = state.tables.find((t) => t.id === c.targetId)!;
+          tbl.cleanProgress = nextProgress;
+        } else if (c.kind === 'table_spill') {
+          const tbl = state.tables.find((t) => t.id === c.targetId)!;
+          if (tbl.spill) tbl.spill.progress = nextProgress;
+        } else {
+          const sp = state.floorSpills.find((s) => s.id === c.targetId)!;
+          sp.cleanProgress = nextProgress;
+        }
+
+        if (nextProgress >= 1.0) {
+          completeCleaningTask(state, c.kind, c.targetId, seenTips);
+        }
+      }
+    }
+  } else if (w.currentAction && !state.orderDialog) {
+    // Direct single-target steering & 8-dir walk animation
     if (w.taskTimer > 0) {
       w.moving = false;
       w.taskTimer -= dt;
@@ -439,7 +720,8 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
           (target.type === 'take_order' ||
             target.type === 'serve_food' ||
             target.type === 'collect_check' ||
-            target.type === 'bus_table') &&
+            target.type === 'bus_table' ||
+            target.type === 'clean_table_spill') &&
           typeof target.targetId === 'number'
         ) {
           ignore.add(target.targetId);
@@ -465,11 +747,11 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
       } else {
         const rushMult = ch.special.id === 'rush' && state.specialTimer > 0 ? 1.55 : 1.0;
         const feverMult = state.feverTimer > 0 ? RULES.feverSpeedMult : 1.0;
-        const speedMult = ch.stats.speed * rushMult * feverMult;
+        const slipMult = w.slipTimer > 0 ? RULES.slipSpeedMult : 1.0;
+        const speedMult = ch.stats.speed * rushMult * feverMult * slipMult;
         const speed = RULES.baseSpeed * speedMult;
         let budget = speed * dt;
 
-        // Immediately switch from lingering pose to walking on departure!
         w.poseAnim = null;
         w.poseTimer = 0;
         w.moving = true;
@@ -511,12 +793,12 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
           w.dir = wd.dir;
           w.anim = wd.anim;
           w.flipX = wd.flipX;
-          w.walkPhase += dt * (speedMult > 1.3 ? 11.5 : 8.5);
+          w.walkPhase += dt * (speedMult > 1.3 ? 11.5 : 8.2);
         }
 
         w.dustTimer -= dt;
         if (w.moving && w.dustTimer <= 0) {
-          w.dustTimer = speedMult > 1.3 ? 0.06 : 0.16;
+          w.dustTimer = speedMult > 1.3 ? 0.08 : 0.2;
           spawnParticles(
             state,
             w.x,

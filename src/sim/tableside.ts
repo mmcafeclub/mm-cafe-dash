@@ -48,21 +48,13 @@ function spawnFlairParticles(
 }
 
 function hasOtherSignatureDeliveryPending(state: GameState, excludeTableId: number): boolean {
-  const hasSecondSigInHand = state.waitress.hands.some(
+  return state.waitress.hands.some(
     (h) =>
       h.kind === 'food' &&
       !h.orphaned &&
       Boolean(MENU[h.itemId as DishId]?.signature) &&
       state.tables.some((t) => t.id !== excludeTableId && t.state === 'waiting_food' && t.orderItemId === h.itemId),
   );
-  if (hasSecondSigInHand) return true;
-  return state.waitress.actionQueue.some((a) => {
-    if (a.type !== 'serve_food' || typeof a.targetId !== 'number' || a.targetId === excludeTableId) {
-      return false;
-    }
-    const targetTbl = state.tables.find((t) => t.id === a.targetId);
-    return Boolean(targetTbl?.orderItemId && MENU[targetTbl.orderItemId]?.signature);
-  });
 }
 
 function createTableAccent(
@@ -72,6 +64,7 @@ function createTableAccent(
   flairType: SignatureFlair,
   linkedTableIds: number[],
 ): void {
+  if (state.orderDialog) return;
   state.tableAccent = {
     id: nextUid(),
     tableId: tbl.id,
@@ -98,6 +91,7 @@ export function triggerSignatureFinish(
   dishId: DishId,
   flairType: SignatureFlair,
 ): void {
+  if (state.orderDialog) return;
   state.shiftMetrics.signatureServesTotal += 1;
   if (state.chefsTouchMode === 'classic') {
     openTablesidePrompt(state, tbl, dishId, flairType);
