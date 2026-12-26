@@ -259,7 +259,7 @@ export function computeVenueLayout(
   const queueH = floorH - 42;
   const queueCenterX = queueX + queueW / 2;
 
-  const slotSpacing = (queueH - 84) / 3;
+  const slotSpacing = (queueH - 104) / 3;
   const queueSlots = [0, 1, 2, 3].map((i) => ({
     x: queueCenterX,
     y: Math.round(queueY + 52 + i * slotSpacing),
