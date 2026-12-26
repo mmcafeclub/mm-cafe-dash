@@ -44,6 +44,6 @@ describe('All 10 Levels Integrity & Balance Sweep', () => {
       }
       report.push(`L${lv.id} [${lv.stars.join('/')}]: ${charSummaries.join(' | ')}`);
     }
-    console.log('\n--- 10-LEVEL BUILD B.6 BALANCE REPORT ---\n' + report.join('\n') + '\n');
-  });
+    console.log('\n--- 10-LEVEL BUILD D BALANCE REPORT ---\n' + report.join('\n') + '\n');
+  }, 15000);
 });

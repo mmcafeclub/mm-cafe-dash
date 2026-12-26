@@ -30,6 +30,9 @@ export interface PolicyShiftOptions {
   playChefTouch?: boolean;
   playStage?: boolean;
   stageEnabled?: boolean;
+  playCheki?: boolean;
+  chekiEnabled?: boolean;
+  forceCheki?: boolean;
   gateInputsOnClassicOverlay?: boolean;
   thinkInterval?: number;
   assertSeatsFit?: boolean;
@@ -77,6 +80,13 @@ export interface PolicyShiftResult {
   stagePerfects: number;
   stageHandsFullMisses: number;
   stagePointsEarned: number;
+  chekiOffersShown: number;
+  chekiOffersExpired: number;
+  chekiCompleted: number;
+  chekiSoloCompleted: number;
+  chekiPairCompleted: number;
+  chekiGroupCompleted: number;
+  chekiPointsEarned: number;
   maxSpawnedSize: number;
 }
 
@@ -90,6 +100,9 @@ export function runPolicyShift(opts: PolicyShiftOptions): PolicyShiftResult {
     playChefTouch = policy !== 'service_only',
     playStage = policy !== 'service_only',
     stageEnabled = true,
+    playCheki = policy !== 'service_only',
+    chekiEnabled = true,
+    forceCheki = false,
     gateInputsOnClassicOverlay = true,
     thinkInterval = 0.25,
     assertSeatsFit = false,
@@ -106,6 +119,8 @@ export function runPolicyShift(opts: PolicyShiftOptions): PolicyShiftResult {
     false,
     chefsTouchMode,
     stageEnabled,
+    chekiEnabled,
+    forceCheki,
   );
   const maxSeats = Math.max(...state.tables.map((t) => t.seats));
   let maxSpawnedSize = 0;
@@ -227,8 +242,26 @@ export function runPolicyShift(opts: PolicyShiftOptions): PolicyShiftResult {
           t.hearts <= 1.4,
       );
 
-      // 3. Hold-to-clean commitment management
-      if (w.cleaning) {
+      // 3. Cheki & Hold-to-clean commitment management
+      if (w.cheki) {
+        const chekiUrgent = state.tables.find(
+          (t) =>
+            t.id !== w.cheki!.tableId &&
+            (t.state === 'ready_order' ||
+              t.state === 'ready_reorder' ||
+              t.state === 'ready_check' ||
+              (t.state === 'waiting_food' &&
+                w.hands.some((h) => h.kind === 'food' && h.itemId === t.orderItemId))) &&
+            t.hearts <= 1.2,
+        );
+        if (chekiUrgent) {
+          state.chekiHoldTableId = null;
+          w.cheki.holding = false;
+          handleTableTap(state, chekiUrgent);
+        } else {
+          state.chekiHoldTableId = w.cheki.tableId;
+        }
+      } else if (w.cleaning) {
         if (emergencyTbl) {
           // Emergency release — partial progress is preserved cleanly (zero decay)!
           setActiveHoldTarget(state, null);
@@ -325,6 +358,17 @@ export function runPolicyShift(opts: PolicyShiftOptions): PolicyShiftResult {
           state.stageOffer.timeLeft >= 3.0
         ) {
           acted = handleStageTap(state);
+        }
+
+        // F3. Take Cheki offer (allowed even with full hands!) when no critical guest emergency
+        if (!acted && playCheki && !emergencyTbl) {
+          const chekiTbl = state.tables
+            .filter((t) => t.state === 'ready_cheki' && t.chekiOfferTimer >= 2.2)
+            .sort((a, b) => a.chekiOfferTimer - b.chekiOfferTimer)[0];
+          if (chekiTbl) {
+            acted = handleTableTap(state, chekiTbl);
+            if (acted) state.chekiHoldTableId = chekiTbl.id;
+          }
         }
 
         // G. Pick up ready dish from 2-window pass
@@ -429,6 +473,13 @@ export function runPolicyShift(opts: PolicyShiftOptions): PolicyShiftResult {
     stagePerfects: m.stagePerfects,
     stageHandsFullMisses: m.stageHandsFullMisses,
     stagePointsEarned: m.stagePointsEarned,
+    chekiOffersShown: m.chekiOffersShown,
+    chekiOffersExpired: m.chekiOffersExpired,
+    chekiCompleted: m.chekiCompleted,
+    chekiSoloCompleted: m.chekiSoloCompleted,
+    chekiPairCompleted: m.chekiPairCompleted,
+    chekiGroupCompleted: m.chekiGroupCompleted,
+    chekiPointsEarned: m.chekiPointsEarned,
     maxSpawnedSize,
   };
 }

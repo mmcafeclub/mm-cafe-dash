@@ -183,6 +183,10 @@ export interface LevelConfig {
   stageOffersMax: number;
   stageOfferWindows: number[];
   stageOfferDuration: number;
+  chekiOffersMax: number;
+  chekiSoloChance: number;
+  chekiPairChance: number;
+  chekiGroupChance: number;
   peakHours: number[];
   pacing: Array<[number, number]>;
   firstArrival: number;
@@ -327,8 +331,34 @@ export type TableStateKind =
   | 'waiting_food'
   | 'eating'
   | 'ready_reorder'
+  | 'ready_cheki'
   | 'ready_check'
   | 'dirty';
+
+export interface ChekiPoseState {
+  tableId: number;
+  holding: boolean;
+  focusProgress: number;
+  wobbleTimer: number;
+  snapTimer: number;
+  animElapsed: number;
+}
+
+export interface ChekiPrintCard {
+  id: number;
+  tableId: number;
+  charId: CharacterId;
+  guestType: GuestTypeId;
+  members: GuestMember[];
+  tableColor: TableColor;
+  isVip: boolean;
+  size: number;
+  startX: number;
+  startY: number;
+  life: number;
+  maxLife: number;
+  tiltRad: number;
+}
 
 export interface TableSpillState {
   progress: number;
@@ -401,6 +431,10 @@ export interface TableState extends TableConfig {
   spillPenaltyApplied: boolean;
   orderedSeatIndices: number[];
   reorderSeatIndices: number[];
+  chekiOfferTimer: number;
+  chekiOfferDuration: number;
+  chekiFocus: number;
+  chekiFlashTimer: number;
 }
 
 export interface HandItem {
@@ -461,6 +495,14 @@ export interface ShiftMetrics {
   stagePerfects: number;
   stageHandsFullMisses: number;
   stagePointsEarned: number;
+  chekiOffersShown: number;
+  chekiOffersExpired: number;
+  chekiCompleted: number;
+  chekiSoloCompleted: number;
+  chekiPairCompleted: number;
+  chekiGroupCompleted: number;
+  chekiPointsEarned: number;
+  chekiDriftResets: number;
 }
 
 export interface TableFlourish {
@@ -498,7 +540,8 @@ export type ActionType =
   | 'clean_table_spill'
   | 'clean_floor_spill'
   | 'drop_dishes'
-  | 'perform_stage';
+  | 'perform_stage'
+  | 'take_cheki';
 
 export interface ActionItem {
   uid: number;
@@ -665,6 +708,11 @@ export interface SimEvent {
     | 'stage_hold_release'
     | 'stage_resolve'
     | 'stage_perf_end'
+    | 'cheki_offer'
+    | 'cheki_focus_tick'
+    | 'cheki_wobble'
+    | 'cheki_snap'
+    | 'cheki_expire'
     | 'shake'
     | 'hitstop'
     | 'soft_deny'
@@ -757,6 +805,15 @@ export interface GameState {
   lastStageAct: StageActId | null;
   stageQuietTimer: number;
 
+  // Build D: Instant Cheki Photo at the Table
+  chekiEnabled: boolean;
+  forceCheki: boolean;
+  chekiOffersTriggered: number;
+  chekiQuietTimer: number;
+  chekiHoldTableId: number | null;
+  chekiTapMode: boolean;
+  chekiPrints: ChekiPrintCard[];
+
   // Character Super
   specialCharge: number;
   specialTimer: number;
@@ -799,6 +856,7 @@ export interface GameState {
     handoffDishId: DishId | null;
     handoffHandIndex: number;
     cleaning: CleaningState | null;
+    cheki: ChekiPoseState | null;
     slipTimer: number;
     slipImmunityTimer: number;
     dustTimer: number;
@@ -851,4 +909,5 @@ export interface GameSettings {
   reducedShake: boolean;
   tutorialCompleted?: boolean;
   chefsTouchMode?: ChefsTouchMode;
+  chekiTapMode?: boolean;
 }

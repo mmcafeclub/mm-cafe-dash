@@ -22,6 +22,9 @@ export function buildContextualCoachingTip(state: GameState): string {
   if (m.stageHandsFullMisses > 0) {
     return 'Tip: Clear both hands before stepping onto the live Stage — arriving loaded wastes time without starting the show.';
   }
+  if (m.chekiDriftResets >= 2 && m.chekiCompleted === 0) {
+    return 'Tip: Once the camera viewfinder locks around a Cheki table, keep your thumb still until the shutter clicks (or enable Tap-to-Steady in Pause).';
+  }
   if (state.character.id === 'iris' && m.irisCharmActivations > 0 && m.irisCharmChecks === 0) {
     return 'Tip: Bank high-value checks for Fever or Peak Hour — Starlight Charm doubles tips during both!';
   }

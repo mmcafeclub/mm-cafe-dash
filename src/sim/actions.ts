@@ -10,6 +10,7 @@ import type {
   TableState,
 } from '../core/types.ts';
 import { addFeverCharge, getScoreMultiplier, registerComboAction } from './combo.ts';
+import { beginChekiPose } from './cheki.ts';
 import { fillPassWindows } from './kitchen.ts';
 import { getFloorSpillStandCandidates, pickBestStandPoint } from './pathing.ts';
 import { cosmeticChoice, cosmeticRange, randChoice, randRange } from './rng.ts';
@@ -286,6 +287,10 @@ function isActionValid(state: GameState, act: ActionItem): boolean {
   if (act.type === 'perform_stage') {
     return Boolean(state.stageOffer);
   }
+  if (act.type === 'take_cheki' && typeof act.targetId === 'number') {
+    const tbl = state.tables.find((t) => t.id === act.targetId);
+    return Boolean(tbl && tbl.state === 'ready_cheki' && tbl.group !== null);
+  }
   return false;
 }
 
@@ -303,6 +308,7 @@ export function reconcileCurrentAction(state: GameState, emitSkippedMarkers = tr
   }
   w.currentAction = null;
   w.cleaning = null;
+  w.cheki = null;
   w.taskTimer = 0;
   w.taskDuration = 0;
   clearHandoff(state);
@@ -310,6 +316,7 @@ export function reconcileCurrentAction(state: GameState, emitSkippedMarkers = tr
   w.activePathKey = '';
   w.moving = false;
   state.activeHoldTarget = null;
+  state.chekiHoldTableId = null;
   return false;
 }
 
@@ -380,6 +387,9 @@ export function seatGroupAtTable(state: GameState, groupId: number, tableId: num
   tbl.flairQuality = 'none';
   tbl.reactionTimer = matched ? 0.45 : 0;
   tbl.cleanProgress = 0;
+  tbl.chekiOfferTimer = 0;
+  tbl.chekiFocus = 0;
+  tbl.chekiFlashTimer = 0;
   tbl.spill = null;
   tbl.hadSpillThisVisit = false;
   tbl.spillPenaltyApplied = false;
@@ -468,9 +478,15 @@ export function setDestinationAction(state: GameState, action: Omit<ActionItem, 
   }
 
   w.cleaning = null;
+  if (!(action.type === 'take_cheki' && w.cheki?.tableId === action.targetId)) {
+    w.cheki = null;
+  }
   w.activePath = [];
   w.activePathKey = '';
   clearHandoff(state);
+  if (action.type !== 'take_cheki') {
+    state.chekiHoldTableId = null;
+  }
   if (
     state.activeHoldTarget &&
     !(
@@ -516,6 +532,7 @@ export function handleTableTap(state: GameState, tbl: TableState, seenTips?: See
       tbl.spill !== null ||
       tbl.state === 'ready_order' ||
       tbl.state === 'ready_reorder' ||
+      tbl.state === 'ready_cheki' ||
       tbl.state === 'ready_check' ||
       (tbl.state === 'waiting_food' && w.hands.some((h) => h.kind === 'food' && h.itemId === tbl.orderItemId))
     ) {
@@ -554,6 +571,12 @@ export function handleTableTap(state: GameState, tbl: TableState, seenTips?: See
   if (tbl.state === 'ready_order' || tbl.state === 'ready_reorder') {
     const ok = setDestinationAction(state, { type: 'take_order', targetId: tbl.id, x: targetStand.x, y: targetStand.y });
     if (ok) addTapRipple(state, tbl.x, tbl.y, '#C41E2A', Math.max(tbl.w, tbl.h) * 0.52);
+    return ok;
+  }
+
+  if (tbl.state === 'ready_cheki') {
+    const ok = setDestinationAction(state, { type: 'take_cheki', targetId: tbl.id, x: targetStand.x, y: targetStand.y });
+    if (ok) addTapRipple(state, tbl.x, tbl.y, '#EA7484', Math.max(tbl.w, tbl.h) * 0.56);
     return ok;
   }
 
@@ -1117,6 +1140,13 @@ export function beginTask(state: GameState, action: ActionItem): void {
       return;
     }
     startStagePerformance(state);
+  } else if (action.type === 'take_cheki') {
+    const tbl = state.tables.find((t) => t.id === action.targetId);
+    if (!tbl || !beginChekiPose(state, tbl)) {
+      addSkippedMarker(state, action.x, action.y, 'SKIPPED');
+      w.currentAction = null;
+      reconcileCurrentAction(state, false);
+    }
   } else {
     finishTask(state, action);
     w.currentAction = null;

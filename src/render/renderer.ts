@@ -163,6 +163,7 @@ export function renderGameScene(
     drawSkippedMarkers(ctx, state);
     drawTableSignals(ctx, state, rc);
     drawTableAccent(ctx, state, rc);
+    drawChekiFlashAndPrints(ctx, state, rc);
     drawFirstTimeGuide(ctx, state, rc);
   } else {
     // Dim the paused floor softly and spotlight the live performer at top-right Stage
@@ -612,19 +613,23 @@ function drawTable(c: CanvasRenderingContext2D, state: GameState, tbl: TableStat
 
   // Seated guests behind / beside table
   const isSeated = tbl.group !== null && tbl.state !== 'walking_in';
+  const isPosingCheki = Boolean(
+    isSeated && (state.waitress.cheki?.tableId === tbl.id || tbl.chekiFlashTimer > 0),
+  );
+  const chekiBounce = tbl.chekiFlashTimer > 0 ? -4 * Math.sin((tbl.chekiFlashTimer / 0.42) * Math.PI) : 0;
   if (isSeated && tbl.group) {
     for (let i = 0; i < tbl.group.size; i++) {
       const ch = tbl.chairs[i];
       if (!ch || ch.facing === 'back') continue;
-      const bob = (tbl.state === 'eating' ? Math.sin(rc.uiClock * 10 + i) * 2.2 : 0) + reactBounce;
+      const bob = (tbl.state === 'eating' ? Math.sin(rc.uiClock * 10 + i) * 2.2 : 0) + reactBounce + chekiBounce;
       drawGuestAvatar(c, tbl.group.members[i], ch.x, ch.y, {
-        mood: getTableMood(tbl),
-        facing: ch.facing,
+        mood: isPosingCheki ? 'happy' : getTableMood(tbl),
+        facing: isPosingCheki ? 'front' : ch.facing,
         guestType: tbl.group.typeKey,
         scale: tbl.isBooth ? 0.94 : 1.04,
         bob,
         clock: rc.uiClock,
-        readingMenu: tbl.state === 'browsing',
+        readingMenu: isPosingCheki ? false : tbl.state === 'browsing',
         isVip: Boolean(tbl.group.spec.vip && i === 0),
         isRegular: Boolean(tbl.group.spec.hasFavorite && !tbl.group.spec.impatient && i === 0),
         isImpatient: Boolean(tbl.group.spec.impatient && i === 0),
@@ -713,19 +718,27 @@ function drawTable(c: CanvasRenderingContext2D, state: GameState, tbl: TableStat
   }
   c.restore();
 
+  // Visually park held tray on the table while staff poses with both hands free
+  if (state.waitress.cheki?.tableId === tbl.id && state.waitress.hands.length > 0) {
+    drawHeldTray(c, state.waitress.hands, tbl.x + tbl.w / 2 - 14, tbl.y - 6, 0.72, 0);
+  }
+
   // Front-row guests (4-seat tables & 6-seat booth)
   if (isSeated && tbl.group) {
     for (let i = 0; i < tbl.group.size; i++) {
       const ch = tbl.chairs[i];
       if (!ch || ch.facing !== 'back') continue;
-      const bob = (tbl.state === 'eating' ? Math.sin(rc.uiClock * 10 + i) * 2.2 : 0) + reactBounce;
+      const bob = (tbl.state === 'eating' ? Math.sin(rc.uiClock * 10 + i) * 2.2 : 0) + reactBounce + chekiBounce;
       drawGuestAvatar(c, tbl.group.members[i], ch.x, ch.y, {
-        mood: getTableMood(tbl),
-        facing: 'back',
+        mood: isPosingCheki ? 'happy' : getTableMood(tbl),
+        facing: isPosingCheki ? 'front' : 'back',
         guestType: tbl.group.typeKey,
         scale: tbl.isBooth ? 0.94 : 1.04,
         bob,
         clock: rc.uiClock,
+        isVip: isPosingCheki ? Boolean(tbl.group.spec.vip && i === 0) : false,
+        isRegular: isPosingCheki ? Boolean(tbl.group.spec.hasFavorite && !tbl.group.spec.impatient && i === 0) : false,
+        isImpatient: isPosingCheki ? Boolean(tbl.group.spec.impatient && i === 0) : false,
       });
     }
   }
@@ -796,6 +809,7 @@ function drawTableSignals(c: CanvasRenderingContext2D, state: GameState, rc: Ren
       (t) =>
         t.state === 'ready_order' ||
         t.state === 'ready_reorder' ||
+        t.state === 'ready_cheki' ||
         t.state === 'waiting_food' ||
         t.state === 'ready_check' ||
         t.state === 'dirty' ||
@@ -851,6 +865,93 @@ function drawTableSignals(c: CanvasRenderingContext2D, state: GameState, rc: Ren
     } else if (tbl.state === 'ready_reorder') {
       drawActionBubble(c, tbl.x, bubbleY, 'reorder', { pulse: rc.uiClock });
       drawHeartMeter(c, tbl.x, bubbleY - 36, tbl.hearts, tbl.maxHearts, heartsFrozen, rc.uiClock);
+    } else if (tbl.state === 'ready_cheki') {
+      const activeCheki = state.waitress.cheki?.tableId === tbl.id ? state.waitress.cheki : null;
+      const meterFrozen = heartsFrozen || Boolean(activeCheki?.holding);
+      if (activeCheki) {
+        const cx = tbl.x;
+        const cy = bubbleY - 4;
+        const p = Math.max(0, Math.min(1, activeCheki.focusProgress));
+        const wobbling = activeCheki.wobbleTimer > 0;
+        const jitX = wobbling && !rc.reducedShake ? Math.sin(rc.uiClock * 70) * 3.5 : 0;
+        const jitY = wobbling && !rc.reducedShake ? Math.cos(rc.uiClock * 55) * 2.0 : 0;
+        const frameHalf = lerp(42, 26, p);
+        const corner = 12;
+
+        c.save();
+        c.translate(cx + jitX, cy + jitY);
+
+        // Soft circular dark-plum backing so progress ring pops against any floor
+        c.fillStyle = 'rgba(28, 23, 25, 0.72)';
+        c.beginPath();
+        c.arc(0, 0, 26, 0, Math.PI * 2);
+        c.fill();
+
+        // Corner L-brackets tightening inward as focus locks
+        c.strokeStyle = wobbling ? '#C41E2A' : p >= 0.72 ? '#4F8A6E' : '#F6C95B';
+        c.lineWidth = 3.2;
+        c.lineCap = 'round';
+        for (const sx of [-1, 1]) {
+          for (const sy of [-1, 1]) {
+            c.beginPath();
+            c.moveTo(sx * frameHalf, sy * (frameHalf - corner));
+            c.lineTo(sx * frameHalf, sy * frameHalf);
+            c.lineTo(sx * (frameHalf - corner), sy * frameHalf);
+            c.stroke();
+          }
+        }
+
+        // Track & live focus-lock arc
+        c.strokeStyle = 'rgba(255, 248, 242, 0.28)';
+        c.lineWidth = 5;
+        c.beginPath();
+        c.arc(0, 0, 21, 0, Math.PI * 2);
+        c.stroke();
+
+        if (p > 0.005) {
+          c.strokeStyle = wobbling ? '#C41E2A' : p >= 0.72 ? '#4F8A6E' : '#F6C95B';
+          c.lineWidth = 5;
+          c.beginPath();
+          c.arc(0, 0, 21, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * p);
+          c.stroke();
+        }
+
+        // Center shutter reticle dot
+        c.fillStyle = wobbling ? '#C41E2A' : '#FFF0F6';
+        c.beginPath();
+        c.arc(0, 0, p >= 0.85 ? 5.5 : 3.5, 0, Math.PI * 2);
+        c.fill();
+
+        // Crisp pill caption below viewfinder
+        const label = wobbling ? 'WOBBLE!' : activeCheki.holding ? 'STEADY…' : 'HOLD STILL';
+        c.fillStyle = wobbling ? '#C41E2A' : activeCheki.holding ? '#4F8A6E' : '#7A1F4B';
+        c.strokeStyle = '#FFFBF5';
+        c.lineWidth = 2;
+        drawRoundedRect(c, -40, 29, 80, 18, 9);
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#FFFFFF';
+        c.font = '900 9.5px "Plus Jakarta Sans", system-ui, sans-serif';
+        c.textAlign = 'center';
+        c.fillText(label, 0, 41.5);
+        c.restore();
+
+        drawHeartMeter(c, tbl.x, bubbleY - 46, tbl.hearts, tbl.maxHearts, meterFrozen, rc.uiClock);
+      } else {
+        const offerRatio = Math.max(0, Math.min(1, tbl.chekiOfferTimer / Math.max(0.1, tbl.chekiOfferDuration)));
+        drawActionBubble(c, tbl.x, bubbleY, 'cheki', { pulse: rc.uiClock });
+        // Shrinking offer countdown ring around camera bubble
+        c.save();
+        c.translate(tbl.x, bubbleY + Math.sin(rc.uiClock * 6) * 3);
+        c.strokeStyle = offerRatio <= 0.3 ? '#C41E2A' : '#EA7484';
+        c.lineWidth = 3.5;
+        c.lineCap = 'round';
+        c.beginPath();
+        c.arc(0, 0, 29, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * offerRatio);
+        c.stroke();
+        c.restore();
+        drawHeartMeter(c, tbl.x, bubbleY - 38, tbl.hearts, tbl.maxHearts, meterFrozen, rc.uiClock);
+      }
     } else if (tbl.state === 'waiting_food' && tbl.orderItemId) {
       drawActionBubble(c, tbl.x, bubbleY, 'dish', {
         dishId: tbl.orderItemId,
@@ -1310,7 +1411,7 @@ function drawActiveDestination(c: CanvasRenderingContext2D, state: GameState, rc
   const rushActive = state.specialTimer > 0;
   c.save();
 
-  if (w.taskTimer <= 0 && !w.cleaning) {
+  if (w.taskTimer <= 0 && !w.cleaning && !w.cheki) {
     // Honest route line computed with the exact same visibility-graph pathfinder as simulation movement
     c.strokeStyle = rushActive ? 'rgba(227, 176, 75, 0.85)' : 'rgba(28, 23, 25, 0.32)';
     c.lineWidth = rushActive ? 4.4 : 3.2;
@@ -1341,11 +1442,13 @@ function drawActiveDestination(c: CanvasRenderingContext2D, state: GameState, rc
   c.strokeStyle =
     act.type === 'perform_stage'
       ? '#F6C95B'
-      : act.type === 'clean_table_spill' || act.type === 'clean_floor_spill'
-        ? '#D49A24'
-        : act.type === 'bus_table'
-          ? '#4F8A6E'
-          : '#C41E2A';
+      : act.type === 'take_cheki'
+        ? '#EA7484'
+        : act.type === 'clean_table_spill' || act.type === 'clean_floor_spill'
+          ? '#D49A24'
+          : act.type === 'bus_table'
+            ? '#4F8A6E'
+            : '#C41E2A';
   c.lineWidth = 3.2;
   c.beginPath();
   c.ellipse(act.x, act.y - 2, 19 * ringScale, 8 * ringScale, 0, 0, Math.PI * 2);
@@ -1574,6 +1677,31 @@ function drawWaitress(c: CanvasRenderingContext2D, state: GameState, rc: RenderC
     const wob = Math.sin(rc.uiClock * 28);
     bob = Math.abs(wob) * -4.5;
     transform = { leanRad: rc.reducedShake ? 0 : wob * 0.14, scaleX: 1.05, scaleY: 0.94 };
+  } else if (w.cheki) {
+    // Bespoke tray-free instant-photo pose per staff member
+    animName = w.cheki.holding ? 'cheki_pose' : 'cheki_anticipate';
+    flipX = false;
+    const p = w.cheki.focusProgress;
+    if (w.cheki.wobbleTimer > 0) {
+      bob = 0;
+      transform = rc.reducedShake ? undefined : { leanRad: Math.sin(rc.uiClock * 48) * 0.08 };
+    } else if (w.cheki.holding) {
+      if (ch.id === 'hanna') {
+        bob = -2 - Math.sin(p * Math.PI) * 2.5;
+        transform = rc.reducedShake ? undefined : { leanRad: -0.04 + p * 0.04, scaleX: 1.02, scaleY: 1.02 };
+      } else if (ch.id === 'iris') {
+        const hop = Math.sin(w.cheki.animElapsed * 6.5);
+        bob = -Math.abs(hop) * 2.5 - 1.5;
+        transform = rc.reducedShake ? undefined : { leanRad: hop * 0.035, scaleY: 1.02 + p * 0.02 };
+      } else {
+        const sway = Math.sin(w.cheki.animElapsed * 4.2);
+        bob = -1.2 - p * 1.5;
+        transform = rc.reducedShake ? undefined : { leanRad: sway * 0.03, scaleX: 1.015, scaleY: 1.015 };
+      }
+    } else {
+      bob = Math.sin(rc.uiClock * 4) * -1.4;
+      transform = undefined;
+    }
   } else if (w.cleaning) {
     // Unique cute cleaning choreography per staff — FREEZES cleanly when finger released!
     const p = w.cleaning.animPhase;
@@ -1679,7 +1807,7 @@ function drawWaitress(c: CanvasRenderingContext2D, state: GameState, rc: RenderC
     drawCleaningFx(c, ch.id, w.cleaning.animPhase, w.cleaning.active, dir);
   }
 
-  if (!perf && w.hands.length > 0 && animName !== 'walk_n') {
+  if (!perf && !w.cheki && w.hands.length > 0 && animName !== 'walk_n') {
     const ox = animName === 'serve' ? 0 : w.dir.includes('E') ? 26 : w.dir.includes('W') ? -26 : 22;
     const oy = animName === 'serve' ? -56 : -62;
     drawHeldTray(c, w.hands, ox, oy, 0.96, bob, hideHandIndex);
@@ -1737,6 +1865,182 @@ function drawFlyingEffects(c: CanvasRenderingContext2D, state: GameState): void 
     c.fill();
     c.restore();
   }
+}
+
+function drawChekiFlashAndPrints(c: CanvasRenderingContext2D, state: GameState, rc: RenderContextState): void {
+  // 1. Localized radial shutter flash over tables that just snapped
+  for (const tbl of state.tables) {
+    if (tbl.chekiFlashTimer <= 0) continue;
+    const t = Math.max(0, Math.min(1, tbl.chekiFlashTimer / 0.42));
+    const maxAlpha = rc.reducedShake ? 0.30 : 0.65;
+    const alpha = Math.pow(t, 1.4) * maxAlpha;
+    const fx = tbl.x;
+    const fy = tbl.y - 26;
+    c.save();
+    const grad = c.createRadialGradient(fx, fy, 8, fx, fy, 145);
+    grad.addColorStop(0, `rgba(255, 255, 255, ${alpha})`);
+    grad.addColorStop(0.55, `rgba(255, 244, 214, ${alpha * 0.65})`);
+    grad.addColorStop(1, 'rgba(255, 244, 214, 0)');
+    c.fillStyle = grad;
+    c.beginPath();
+    c.arc(fx, fy, 145, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  }
+
+  if (state.chekiPrints.length === 0) return;
+
+  // 2. Developing instant Polaroid prints gliding to bottom-left dining dock (purely visual)
+  const dockBaseX = state.layout.queueZone.x + state.layout.queueZone.w + 74;
+  const dockBaseY = state.layout.floor.y + state.layout.floor.h - 84;
+
+  state.chekiPrints.forEach((print, idx) => {
+    const age = Math.max(0, print.maxLife - print.life);
+    const glideU = Math.min(1, age / 0.45);
+    const ease = 1 - Math.pow(1 - glideU, 3);
+    const targetX = dockBaseX + idx * 14;
+    const targetY = dockBaseY - idx * 8;
+    const x = lerp(print.startX, targetX, ease);
+    const y = lerp(print.startY, targetY, ease) - Math.sin(glideU * Math.PI) * 28;
+    const scale = lerp(0.72, 1.0, ease);
+    const alpha = print.life < 0.55 ? Math.max(0, print.life / 0.55) : 1;
+    const developVeil = age < 0.95 ? (1 - age / 0.95) * 0.88 : 0;
+    const meta = TABLE_COLOR_META[print.tableColor];
+
+    c.save();
+    c.globalAlpha = alpha;
+    c.translate(x, y);
+    c.rotate(print.tiltRad);
+    c.scale(scale, scale);
+
+    // Drop shadow
+    c.fillStyle = 'rgba(28, 23, 25, 0.34)';
+    drawRoundedRect(c, -55, -63, 116, 138, 8);
+    c.fill();
+
+    // Cream Polaroid stock
+    c.fillStyle = '#FFFBF5';
+    c.strokeStyle = '#1C1719';
+    c.lineWidth = 2.8;
+    drawRoundedRect(c, -58, -69, 116, 138, 8);
+    c.fill();
+    c.stroke();
+
+    // Clipped 98x94 photo window
+    c.save();
+    c.beginPath();
+    c.rect(-49, -59, 98, 94);
+    c.clip();
+
+    const bg = c.createLinearGradient(0, -59, 0, 35);
+    bg.addColorStop(0, meta.light);
+    bg.addColorStop(1, '#F3E1EC');
+    c.fillStyle = bg;
+    c.fillRect(-49, -59, 98, 94);
+
+    // Subtle bokeh sparkles behind portrait
+    drawStarShape(c, -34, -44, 5, 'rgba(246, 201, 91, 0.72)');
+    drawStarShape(c, 36, -42, 4.5, 'rgba(234, 116, 132, 0.7)');
+    drawHeartShape(c, 4, -47, 4.2, 'rgba(255, 255, 255, 0.75)');
+
+    // Staff snapshot + exact party members for sizes 1..6
+    const count = print.members.length;
+    if (count === 1) {
+      drawCharacterFrame(c, print.charId, 'cheki_snap', 0, -18, 36, 84, false);
+      drawGuestAvatar(c, print.members[0], 22, 16, {
+        mood: 'happy',
+        facing: 'front',
+        guestType: print.guestType,
+        scale: 0.94,
+        clock: rc.uiClock,
+        isVip: print.isVip,
+      });
+    } else if (count === 2) {
+      drawCharacterFrame(c, print.charId, 'cheki_snap', 0, -24, 36, 78, false);
+      print.members.forEach((m, i) => {
+        drawGuestAvatar(c, m, 11 + i * 24, 18, {
+          mood: 'happy',
+          facing: 'front',
+          guestType: print.guestType,
+          scale: 0.76,
+          clock: rc.uiClock,
+          isVip: Boolean(print.isVip && i === 0),
+        });
+      });
+    } else if (count <= 4) {
+      drawCharacterFrame(c, print.charId, 'cheki_snap', 0, -27, 36, 72, false);
+      const positions =
+        count === 3
+          ? [
+              { gx: 16, gy: -3 },
+              { gx: 4, gy: 24 },
+              { gx: 29, gy: 24 },
+            ]
+          : [
+              { gx: 6, gy: -3 },
+              { gx: 29, gy: -3 },
+              { gx: 6, gy: 24 },
+              { gx: 29, gy: 24 },
+            ];
+      print.members.forEach((m, i) => {
+        const pos = positions[i] ?? positions[positions.length - 1];
+        drawGuestAvatar(c, m, pos.gx, pos.gy, {
+          mood: 'happy',
+          facing: 'front',
+          guestType: print.guestType,
+          scale: 0.58,
+          clock: rc.uiClock,
+          isVip: Boolean(print.isVip && i === 0),
+        });
+      });
+    } else {
+      drawCharacterFrame(c, print.charId, 'cheki_snap', 0, -29, 36, 66, false);
+      const backCount = Math.min(3, count);
+      const frontCount = count - backCount;
+      for (let i = 0; i < backCount; i++) {
+        const gx = backCount === 1 ? 20 : 1 + (i * 36) / (backCount - 1);
+        drawGuestAvatar(c, print.members[i], gx, -4, {
+          mood: 'happy',
+          facing: 'front',
+          guestType: print.guestType,
+          scale: 0.48,
+          clock: rc.uiClock,
+          isVip: Boolean(print.isVip && i === 0),
+        });
+      }
+      for (let i = 0; i < frontCount; i++) {
+        const gx = frontCount === 1 ? 20 : frontCount === 2 ? 7 + i * 24 : 0 + (i * 36) / (frontCount - 1);
+        drawGuestAvatar(c, print.members[backCount + i], gx, 24, {
+          mood: 'happy',
+          facing: 'front',
+          guestType: print.guestType,
+          scale: 0.48,
+          clock: rc.uiClock,
+        });
+      }
+    }
+
+    // Chemical instant-film developing veil fading clear over 0.95s
+    if (developVeil > 0.01) {
+      c.fillStyle = `rgba(218, 226, 212, ${developVeil})`;
+      c.fillRect(-49, -59, 98, 94);
+    }
+
+    c.restore();
+
+    // Inner hairline photo window frame
+    c.strokeStyle = 'rgba(28, 23, 25, 0.25)';
+    c.lineWidth = 1.4;
+    c.strokeRect(-49, -59, 98, 94);
+
+    // Handwritten caption on bottom Polaroid chin
+    c.fillStyle = '#7A1F4B';
+    c.font = '400 17px "Great Vibes", cursive';
+    c.textAlign = 'center';
+    c.fillText('M.M. café ♥', 0, 56);
+
+    c.restore();
+  });
 }
 
 function drawFirstTimeGuide(c: CanvasRenderingContext2D, state: GameState, rc: RenderContextState): void {

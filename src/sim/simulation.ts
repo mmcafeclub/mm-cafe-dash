@@ -17,6 +17,7 @@ import {
   spawnParticles,
 } from './actions.ts';
 import { breakCombo, isSignatureBonusActive, updateComboAndFever } from './combo.ts';
+import { expireChekiOffer, rollChekiOffer, updateChekiState } from './cheki.ts';
 import { createGuestMember } from './guestAppearance.ts';
 import { enqueueKitchenTicket, purgeTableFromKitchen, updateKitchen } from './kitchen.ts';
 import { computeWalkPath } from './pathing.ts';
@@ -141,6 +142,9 @@ export function handleWalkout(state: GameState, x: number, y: number): boolean {
     state.stageOffer = null;
     state.stagePerf = null;
     state.waitress.cleaning = null;
+    state.waitress.cheki = null;
+    state.chekiHoldTableId = null;
+    state.chekiPrints = [];
     state.events.push({ type: 'stage_end', flag: false, value: 0 });
     return true;
   }
@@ -340,6 +344,9 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
       state.stageOffer = null;
       state.stagePerf = null;
       w.cleaning = null;
+      w.cheki = null;
+      state.chekiHoldTableId = null;
+      state.chekiPrints = [];
       state.finalStars = computeStars(state.score, lv, true);
       state.starsReached = state.finalStars;
       state.events.push({
@@ -432,6 +439,7 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
     if (tbl.pulseTimer > 0) tbl.pulseTimer = Math.max(0, tbl.pulseTimer - dt);
     if (tbl.squashTimer > 0) tbl.squashTimer = Math.max(0, tbl.squashTimer - dt);
     if (tbl.reactionTimer > 0) tbl.reactionTimer = Math.max(0, tbl.reactionTimer - dt);
+    if (tbl.chekiFlashTimer > 0) tbl.chekiFlashTimer = Math.max(0, tbl.chekiFlashTimer - dt);
 
     if (tbl.state === 'browsing') {
       tbl.menuTimer -= dt;
@@ -443,11 +451,13 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
     } else if (
       tbl.state === 'ready_order' ||
       tbl.state === 'ready_reorder' ||
+      tbl.state === 'ready_cheki' ||
       tbl.state === 'waiting_food' ||
       tbl.state === 'ready_check'
     ) {
       const orderingThisTable = state.orderDialog?.tableId === tbl.id;
-      if (!heartsFrozen && !orderingThisTable && tbl.group) {
+      const holdingChekiThisTable = Boolean(w.cheki?.tableId === tbl.id && w.cheki.holding);
+      if (!heartsFrozen && !orderingThisTable && !holdingChekiThisTable && tbl.group) {
         const baseSec =
           tbl.state === 'waiting_food'
             ? HEART_DRAIN.waiting
@@ -457,9 +467,20 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
         const secPerHeart = baseSec * tbl.group.spec.patience * ch.stats.patience * lv.drainScale;
         tbl.hearts -= dt / secPerHeart;
       }
+      if (tbl.state === 'ready_cheki' && !holdingChekiThisTable) {
+        tbl.chekiOfferTimer -= dt;
+        if (tbl.chekiOfferTimer <= 0) {
+          expireChekiOffer(state, tbl);
+          continue;
+        }
+      }
       if (tbl.hearts <= 0) {
         purgeTableFromKitchen(state, tbl.id);
         if (state.orderDialog?.tableId === tbl.id) closeOrderDialog(state);
+        if (w.cheki?.tableId === tbl.id) {
+          w.cheki = null;
+          state.chekiHoldTableId = null;
+        }
         const tx = tbl.x;
         const ty = tbl.y;
         tbl.state = 'empty';
@@ -471,6 +492,9 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
         tbl.flairQuality = 'none';
         tbl.reactionTimer = 0;
         tbl.cleanProgress = 0;
+        tbl.chekiOfferTimer = 0;
+        tbl.chekiFocus = 0;
+        tbl.chekiFlashTimer = 0;
         tbl.spill = null;
         tbl.hadSpillThisVisit = false;
         tbl.spillPenaltyApplied = false;
@@ -551,15 +575,19 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
         }
 
         const canReorder = lv.allowReorders && tbl.reordersDone < tbl.group.spec.maxReorders;
-        if (canReorder && rand() < tbl.group.spec.reorder) {
-          tbl.state = 'ready_reorder';
-          tbl.reordersDone += 1;
-          tbl.orderedSeatIndices = [];
-          tbl.reorderSeatIndices = pickReorderSeatIndices(tbl.group.size);
-          restoreHearts(tbl, 1.6);
-          tbl.pulseTimer = 0.4;
-          state.events.push({ type: 'reorder' });
-          spawnParticles(state, tbl.x, tbl.y - 44, 6, 'star', '#E3B04B');
+        const forceChekiNow =
+          state.forceCheki && lv.chekiOffersMax > 0 && state.chekiOffersTriggered < lv.chekiOffersMax;
+        if (canReorder && (rand() < tbl.group.spec.reorder || forceChekiNow)) {
+          if (!rollChekiOffer(state, tbl)) {
+            tbl.state = 'ready_reorder';
+            tbl.reordersDone += 1;
+            tbl.orderedSeatIndices = [];
+            tbl.reorderSeatIndices = pickReorderSeatIndices(tbl.group.size);
+            restoreHearts(tbl, 1.6);
+            tbl.pulseTimer = 0.4;
+            state.events.push({ type: 'reorder' });
+            spawnParticles(state, tbl.x, tbl.y - 44, 6, 'star', '#E3B04B');
+          }
         } else {
           tbl.state = 'ready_check';
           tbl.pulseTimer = 0.35;
@@ -633,7 +661,7 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
     w.speech.timer -= dt;
     if (w.speech.timer <= 0) w.speech = null;
   }
-  if (!w.cleaning && !state.orderDialog && w.poseTimer > 0) {
+  if (!w.cleaning && !w.cheki && !state.orderDialog && w.poseTimer > 0) {
     w.poseTimer -= dt;
     if (w.poseTimer <= 0) w.poseAnim = null;
   }
@@ -718,6 +746,8 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
         }
       }
     }
+  } else if (w.cheki) {
+    w.moving = false;
   } else if (w.currentAction && !state.orderDialog) {
     // Direct single-target steering & 8-dir walk animation
     if (w.taskTimer > 0) {
@@ -738,6 +768,7 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
         const ignore = new Set<number>();
         if (
           (target.type === 'take_order' ||
+            target.type === 'take_cheki' ||
             target.type === 'serve_food' ||
             target.type === 'collect_check' ||
             target.type === 'bus_table' ||
@@ -836,5 +867,6 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
     w.walkPhase += dt * 2.2;
   }
 
+  updateChekiState(state, dt);
   updateParticlesAndEffects(state, dt);
 }

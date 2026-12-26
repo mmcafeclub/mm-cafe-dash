@@ -613,7 +613,7 @@ export function drawActionBubble(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
-  kind: 'order' | 'reorder' | 'check' | 'dirty' | 'dish',
+  kind: 'order' | 'reorder' | 'check' | 'dirty' | 'dish' | 'cheki',
   opts: { dishId?: DishId | null; pulse?: number; highlight?: boolean } = {},
 ): void {
   const { dishId = null, pulse = 0, highlight = false } = opts;
@@ -644,6 +644,9 @@ export function drawActionBubble(
   } else if (kind === 'dirty') {
     fill = '#F2E7DC';
     ring = '#7D5438';
+  } else if (kind === 'cheki') {
+    fill = '#FFF0F6';
+    ring = '#7A1F4B';
   } else if (kind === 'dish') {
     fill = highlight ? '#E6F5EE' : '#FBF4EA';
     ring = highlight ? '#4F8A6E' : '#4A342A';
@@ -726,6 +729,47 @@ export function drawActionBubble(
     ctx.font = '900 18px "Anton", system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('$', 0, 6.5);
+  } else if (kind === 'cheki') {
+    // Retro instant camera icon with rainbow stripe, lens glint & warm flash bulb
+    ctx.fillStyle = '#FFF8F2';
+    ctx.strokeStyle = '#7A1F4B';
+    ctx.lineWidth = 2;
+    drawRoundedRect(ctx, -14, -10, 28, 22, 6);
+    ctx.fill();
+    ctx.stroke();
+    // Classic rainbow band
+    ctx.fillStyle = '#EA7484';
+    ctx.fillRect(-12, 4, 24, 2.2);
+    ctx.fillStyle = '#F6C95B';
+    ctx.fillRect(-12, 6.2, 24, 2.2);
+    // Upper viewfinder & flash
+    ctx.fillStyle = '#7A1F4B';
+    drawRoundedRect(ctx, -10, -7, 6, 4.5, 1.5);
+    ctx.fill();
+    ctx.fillStyle = '#F6C95B';
+    ctx.strokeStyle = '#7A1F4B';
+    ctx.lineWidth = 1.4;
+    drawRoundedRect(ctx, 5, -7.5, 6, 5, 1.5);
+    ctx.fill();
+    ctx.stroke();
+    // Center lens
+    ctx.fillStyle = '#2B1622';
+    ctx.strokeStyle = '#7A1F4B';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(0, 1.5, 6.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#6C4B68';
+    ctx.beginPath();
+    ctx.arc(0, 1.5, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(-2, -0.5, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    // Sparkle accent
+    drawStarShape(ctx, 13, -11, 5.2, '#F6C95B');
   } else if (kind === 'dirty') {
     drawDishIcon(ctx, 'dirty', 0, 2, 0.85);
     drawStarShape(ctx, 13, -11, 5.5, '#4F8A6E');

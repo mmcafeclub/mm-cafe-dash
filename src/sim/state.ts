@@ -16,6 +16,9 @@ export function createGameState(
   qaMode = false,
   chefsTouchMode: ChefsTouchMode = 'accent',
   stageEnabled = true,
+  chekiEnabled = true,
+  forceCheki = false,
+  chekiTapMode = false,
 ): GameState {
   const ch = CHARACTER_MAP[charId];
   const lv = LEVEL_MAP[levelId] ?? LEVEL_MAP[1];
@@ -50,6 +53,10 @@ export function createGameState(
       spillPenaltyApplied: false,
       orderedSeatIndices: [],
       reorderSeatIndices: [],
+      chekiOfferTimer: 0,
+      chekiOfferDuration: RULES.chekiOfferDuration,
+      chekiFocus: 0,
+      chekiFlashTimer: 0,
     }));
 
   const shiftDuration = qaMode ? Math.min(lv.duration, 34) : lv.duration;
@@ -114,6 +121,14 @@ export function createGameState(
     lastStageAct: null,
     stageQuietTimer: 0,
 
+    chekiEnabled,
+    forceCheki,
+    chekiOffersTriggered: 0,
+    chekiQuietTimer: 0,
+    chekiHoldTableId: null,
+    chekiTapMode,
+    chekiPrints: [],
+
     specialCharge: 65,
     specialTimer: 0,
 
@@ -153,6 +168,7 @@ export function createGameState(
       handoffDishId: null,
       handoffHandIndex: -1,
       cleaning: null,
+      cheki: null,
       slipTimer: 0,
       slipImmunityTimer: 0,
       dustTimer: 0,
@@ -208,6 +224,14 @@ export function createGameState(
       stagePerfects: 0,
       stageHandsFullMisses: 0,
       stagePointsEarned: 0,
+      chekiOffersShown: 0,
+      chekiOffersExpired: 0,
+      chekiCompleted: 0,
+      chekiSoloCompleted: 0,
+      chekiPairCompleted: 0,
+      chekiGroupCompleted: 0,
+      chekiPointsEarned: 0,
+      chekiDriftResets: 0,
     },
     particles: [],
     confetti: [],
@@ -335,7 +359,7 @@ export function relayoutGameState(state: GameState, newLayout: VenueLayout): voi
         ).point;
         cur.x = best.x;
         cur.y = best.y;
-        if (state.waitress.taskTimer > 0 || state.waitress.cleaning) {
+        if (state.waitress.taskTimer > 0 || state.waitress.cleaning || state.waitress.cheki) {
           state.waitress.taskTargetX = tbl.x;
           state.waitress.taskTargetY = tbl.y;
         }

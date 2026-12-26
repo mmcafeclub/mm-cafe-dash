@@ -56,8 +56,21 @@ const SHARED_FALLBACK_ANIMS: Record<string, string> = {
   stage_dance_a: 'cheer',
   stage_dance_b: 'bow',
   stage_oops: 'worried',
-  cheki_pose: 'present',
+  cheki_anticipate: 'idle_front',
+  cheki_pose: 'cheer',
+  cheki_snap: 'cheer',
 };
+
+function makeChekiSheet(id: 'hanna' | 'iris' | 'wai'): AdditiveAtlasSheet {
+  return {
+    id: 'cheki',
+    image: `assets/atlas/${id}_cheki.webp`,
+    imagePng: `assets/atlas/${id}_cheki.png`,
+    cols: 3,
+    cell: { w: 208, h: 240, footX: 104, footY: 236 },
+    anims: { cheki_anticipate: [0], cheki_pose: [1], cheki_snap: [2] },
+  };
+}
 
 export const ATLAS_MANIFEST: AtlasManifest = {
   cell: { w: 208, h: 240, footX: 104, footY: 236 },
@@ -68,7 +81,7 @@ export const ATLAS_MANIFEST: AtlasManifest = {
       cols: 8,
       count: 25,
       anims: SHARED_ANIMS,
-      additiveSheets: [],
+      additiveSheets: [makeChekiSheet('hanna')],
       fallbackAnims: SHARED_FALLBACK_ANIMS,
     },
     iris: {
@@ -77,7 +90,7 @@ export const ATLAS_MANIFEST: AtlasManifest = {
       cols: 8,
       count: 25,
       anims: SHARED_ANIMS,
-      additiveSheets: [],
+      additiveSheets: [makeChekiSheet('iris')],
       fallbackAnims: SHARED_FALLBACK_ANIMS,
     },
     wai: {
@@ -86,7 +99,7 @@ export const ATLAS_MANIFEST: AtlasManifest = {
       cols: 8,
       count: 25,
       anims: SHARED_ANIMS,
-      additiveSheets: [],
+      additiveSheets: [makeChekiSheet('wai')],
       fallbackAnims: SHARED_FALLBACK_ANIMS,
     },
   },

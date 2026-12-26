@@ -1,6 +1,7 @@
 import { RULES } from '../core/config.ts';
 import type { GameState, StageActId, StageBeatSlot, StageGrade } from '../core/types.ts';
 import { addFloat, awardScore, holdPose, reconcileCurrentAction, spawnConfetti, spawnParticles } from './actions.ts';
+import { hasActiveChekiOffer } from './cheki.ts';
 import { rand } from './rng.ts';
 import { nextUid } from './state.ts';
 
@@ -91,7 +92,13 @@ export function updateStageOffer(state: GameState, dt: number): void {
     return;
   }
 
-  if (!state.stageEnabled || state.phase !== 'playing' || state.stagePerf || state.stageQuietTimer > 0) {
+  if (
+    !state.stageEnabled ||
+    state.phase !== 'playing' ||
+    state.stagePerf ||
+    state.stageQuietTimer > 0 ||
+    hasActiveChekiOffer(state)
+  ) {
     return;
   }
 
@@ -199,6 +206,8 @@ export function startStagePerformance(state: GameState): boolean {
   state.activeHoldTarget = null;
   w.currentAction = null;
   w.cleaning = null;
+  w.cheki = null;
+  state.chekiHoldTableId = null;
   w.activePath = [];
   w.activePathKey = '';
   w.taskTimer = 0;
@@ -545,6 +554,7 @@ export function updateStagePerformance(state: GameState, rawDt: number): void {
     const spot = state.layout.stageSpot;
     state.stagePerf = null;
     state.stageQuietTimer = RULES.stageQuietCooldown;
+    state.chekiQuietTimer = Math.max(state.chekiQuietTimer, 4.0);
     state.waitress.x = spot.stand.x;
     state.waitress.y = spot.stand.y;
     holdPose(state, 'bow', 0.28);

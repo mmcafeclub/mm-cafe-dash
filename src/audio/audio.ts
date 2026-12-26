@@ -345,6 +345,21 @@ class ArcadeAudio {
     }
   }
 
+  /** Momentarily dips background music for the instant-photo shutter breath without halting the clock. */
+  duckMusicBus(durationSec = 0.28): void {
+    if (!this.musicBus || !this.ctx || this.ctx.state !== 'running') return;
+    try {
+      const now = this.ctx.currentTime;
+      const g = this.musicBus.gain;
+      g.cancelScheduledValues(now);
+      g.setValueAtTime(Math.max(0.0001, g.value), now);
+      g.linearRampToValueAtTime(0.16, now + 0.03);
+      g.linearRampToValueAtTime(1.0, now + 0.03 + Math.max(0.12, durationSec));
+    } catch {
+      // Ignore AudioParam scheduling issues on teardown
+    }
+  }
+
   applySettings(settings: GameSettings): void {
     this.masterMuted = settings.masterMuted;
     this.sfxMuted = settings.sfxMuted;
@@ -977,6 +992,36 @@ class ArcadeAudio {
     } else if (grade === 'great') {
       [523.25, 659.25, 783.99, 1046.5].forEach((n, i) => this.tone(n, 0.28, 'triangle', 0.065, i * 0.06));
     }
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* Instant Cheki Photo SFX (quiet, tactile opposite of Stage)              */
+  /* ----------------------------------------------------------------------- */
+
+  chekiOffer(): void {
+    this.tone(880, 0.08, 'sine', 0.06, 0);
+    this.tone(1174.66, 0.16, 'triangle', 0.055, 0.065);
+  }
+
+  chekiFocusTick(progress: number): void {
+    const f = 620 + Math.max(0, Math.min(1, progress)) * 340;
+    this.tone(f, 0.032, 'triangle', 0.028, 0);
+  }
+
+  chekiWobble(): void {
+    this.tone(240, 0.09, 'triangle', 0.05, 0, 160);
+  }
+
+  chekiShutter(): void {
+    this.duckMusicBus(0.28);
+    if (!this.isEffectivelySfxMuted() && this.ctx && this.ctx.state === 'running') {
+      const now = this.ctx.currentTime;
+      // Twin mechanical shutter clicks + crisp filtered burst (independent of musicBus)
+      this.percNoise(now, 0.03, 2800, 0.065, false);
+      this.percNoise(now + 0.048, 0.045, 1950, 0.058, false);
+    }
+    this.tone(1520, 0.024, 'square', 0.032, 0, 820);
+    this.tone(140, 0.22, 'triangle', 0.038, 0.11, 190); // Polaroid eject motor purr
   }
 }
 

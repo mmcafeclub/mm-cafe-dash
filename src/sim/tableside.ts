@@ -64,7 +64,7 @@ function createTableAccent(
   flairType: SignatureFlair,
   linkedTableIds: number[],
 ): void {
-  if (state.orderDialog) return;
+  if (state.orderDialog || state.waitress.cheki?.holding) return;
   state.tableAccent = {
     id: nextUid(),
     tableId: tbl.id,

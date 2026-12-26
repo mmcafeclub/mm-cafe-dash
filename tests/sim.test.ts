@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { ATLAS_MANIFEST } from '../src/core/atlasManifest.ts';
 import { CHARACTER_MAP, LEVELS, MENU, RULES } from '../src/core/config.ts';
 import { computeVenueLayout } from '../src/core/venue.ts';
 import {
@@ -28,8 +29,10 @@ import {
   tapOrderDialogSeat,
   triggerSuper,
 } from '../src/sim/actions.ts';
+import { beginChekiPose, resetChekiFocus, rollChekiOffer } from '../src/sim/cheki.ts';
 import { buildContextualCoachingTip } from '../src/sim/coaching.ts';
 import { addFeverCharge, getComboTierInfo, registerComboAction } from '../src/sim/combo.ts';
+import { createGuestMember } from '../src/sim/guestAppearance.ts';
 import { placeFinishedDish, purgeTableFromKitchen } from '../src/sim/kitchen.ts';
 import { computePathLength, computeWalkPath, pickBestStandPoint } from '../src/sim/pathing.ts';
 import { createSeededRng, rand, setCosmeticRng, setRng } from '../src/sim/rng.ts';
@@ -1113,5 +1116,304 @@ describe('Build C — Live Performance Stage & Music Overhaul', () => {
     expect(tipState.stageOffer).not.toBeNull();
   });
 });
+
+describe('Build D — Cheki at the Table', () => {
+  it('gates Cheki to Shift 4+, respects chekiEnabled kill switch, weights solo > pair > group, and stays mutually exclusive with Stage', () => {
+    for (const lv of LEVELS) {
+      if (lv.id <= 3) {
+        expect(lv.chekiOffersMax, `L${lv.id} must have 0 Cheki offers`).toBe(0);
+      } else {
+        expect(lv.chekiOffersMax, `L${lv.id} cap`).toBeGreaterThan(0);
+        expect(lv.chekiSoloChance).toBeGreaterThan(lv.chekiPairChance);
+        expect(lv.chekiPairChance).toBeGreaterThan(lv.chekiGroupChance);
+        expect(lv.chekiGroupChance).toBeGreaterThan(0);
+      }
+    }
+
+    const s1 = runPolicyShift({ levelId: 1, charId: 'hanna', seed: 5101, policy: 'hanna_route', forceCheki: true });
+    const s3 = runPolicyShift({ levelId: 3, charId: 'hanna', seed: 5103, policy: 'hanna_route', forceCheki: true });
+    expect(s1.chekiOffersShown).toBe(0);
+    expect(s3.chekiOffersShown).toBe(0);
+
+    const s4Off = runPolicyShift({ levelId: 4, charId: 'hanna', seed: 5104, policy: 'hanna_route', chekiEnabled: false, forceCheki: true });
+    expect(s4Off.chekiOffersShown).toBe(0);
+    expect(s4Off.chekiCompleted).toBe(0);
+
+    const s4On = runPolicyShift({ levelId: 4, charId: 'hanna', seed: 5104, policy: 'hanna_route', chekiEnabled: true, forceCheki: true });
+    expect(s4On.chekiOffersShown).toBe(1);
+    expect(s4On.chekiCompleted).toBe(1);
+
+    // Mutual exclusion with active Stage offer and active Stage performance
+    const excl = createGameState(4, 'hanna', 1280, { top: 0, right: 0, bottom: 0, left: 0 }, false, 'accent', true, true, true);
+    excl.phase = 'playing';
+    const t0 = excl.tables[0];
+    t0.state = 'eating';
+    t0.group = makeGuest(1, 1, t0.color);
+    excl.stageOffer = { id: 1, act: 'sing', timeLeft: 10, duration: 10 };
+    expect(rollChekiOffer(excl, t0)).toBe(false);
+    excl.stageOffer = null;
+    excl.stagePerf = {
+      id: 1,
+      act: 'sing',
+      phase: 'active',
+      phaseElapsed: 0,
+      countInDuration: 0.6,
+      activeDuration: 3.6,
+      resolveDuration: 0.8,
+      lastCountNum: 0,
+      isHolding: false,
+      holdStartTime: null,
+      holdEndTime: null,
+      holdSweetStart: 0.7,
+      holdSweetEnd: 0.9,
+      beats: [],
+      taps: 0,
+      targetTaps: 0,
+      echoDemoDuration: 0,
+      echoPlayedMask: [],
+      echoHits: 0,
+      echoErrors: 0,
+      visualPulse: 0,
+      poseStep: 0,
+      feedbackText: '',
+      feedbackTimer: 0,
+      accuracy: 0,
+      grade: null,
+      pointsAwarded: 0,
+      heartsRestored: 0,
+    };
+    expect(rollChekiOffer(excl, t0)).toBe(false);
+    excl.stagePerf = null;
+    expect(rollChekiOffer(excl, t0)).toBe(true);
+    expect(t0.state).toBe('ready_cheki');
+    // While Cheki offer is active, Stage offer must not spawn
+    excl.elapsed = excl.level.duration * excl.level.stageOfferWindows[0];
+    excl.timeLeft = excl.level.duration - excl.elapsed;
+    updateStageOffer(excl, 0.05);
+    expect(excl.stageOffer).toBeNull();
+  });
+
+  it('tracks continuous hold with zero walk-time focus, drift/release resets, wobble cooldown, and Tap-to-Steady mode', () => {
+    const state = createGameState(4, 'hanna', 1280, { top: 0, right: 0, bottom: 0, left: 0 }, false, 'accent', true, true, true);
+    state.phase = 'playing';
+    const tbl = state.tables[0];
+    tbl.state = 'ready_cheki';
+    tbl.group = makeGuest(2, 2, tbl.color);
+    tbl.chekiOfferDuration = RULES.chekiOfferDuration;
+    tbl.chekiOfferTimer = RULES.chekiOfferDuration;
+    state.waitress.x = tbl.x + 260;
+    state.waitress.y = tbl.y + 80;
+
+    // Continuous hold begins while walking -> zero focus accrued until arrival
+    expect(handleTableTap(state, tbl)).toBe(true);
+    state.chekiHoldTableId = tbl.id;
+    updateSimulation(state, 0.25);
+    expect(state.waitress.cheki).toBeNull();
+    expect(tbl.chekiFocus).toBe(0);
+
+    // Arrive at stand point -> pose begins, focus still 0
+    state.waitress.x = state.waitress.currentAction!.x;
+    state.waitress.y = state.waitress.currentAction!.y;
+    updateSimulation(state, 0.05);
+    expect(state.waitress.cheki?.tableId).toBe(tbl.id);
+    expect(state.waitress.cheki?.holding).toBe(true);
+
+    // Build partial focus, then drift -> resets focus & triggers wobble cooldown
+    updateSimulation(state, 0.45);
+    expect(state.waitress.cheki!.focusProgress).toBeGreaterThan(0.4);
+    resetChekiFocus(state, 'drift');
+    expect(state.waitress.cheki!.focusProgress).toBe(0);
+    expect(tbl.chekiFocus).toBe(0);
+    expect(state.shiftMetrics.chekiDriftResets).toBe(1);
+    expect(state.waitress.cheki!.wobbleTimer).toBeCloseTo(RULES.chekiWobbleCooldown, 2);
+
+    // During wobble cooldown, focus stays 0
+    updateSimulation(state, 0.1);
+    expect(state.waitress.cheki!.focusProgress).toBe(0);
+
+    // Early release resets focus without canceling offer or bill
+    tbl.billAmount = 240;
+    resetChekiFocus(state, 'release');
+    expect(state.waitress.cheki!.holding).toBe(false);
+    expect(state.waitress.cheki!.focusProgress).toBe(0);
+    expect(tbl.state).toBe('ready_cheki');
+    expect(tbl.billAmount).toBe(240);
+
+    // Resume holding -> completes after wobble cooldown + RULES.chekiHoldDuration in real frames
+    state.chekiHoldTableId = tbl.id;
+    const steps = Math.ceil((RULES.chekiWobbleCooldown + RULES.chekiHoldDuration + 0.2) / 0.05);
+    for (let i = 0; i < steps && tbl.state === 'ready_cheki'; i++) {
+      updateSimulation(state, 0.05);
+    }
+    expect(tbl.state).toBe('ready_check');
+    expect(state.shiftMetrics.chekiCompleted).toBe(1);
+
+    // Tap-to-Steady auto-steadies on arrival without chekiHoldTableId
+    const tapState = createGameState(4, 'iris', 1280, { top: 0, right: 0, bottom: 0, left: 0 }, false, 'accent', true, true, true, true);
+    tapState.phase = 'playing';
+    const tTap = tapState.tables[0];
+    tTap.state = 'ready_cheki';
+    tTap.group = makeGuest(3, 1, tTap.color);
+    tTap.chekiOfferTimer = RULES.chekiOfferDuration;
+    expect(beginChekiPose(tapState, tTap)).toBe(true);
+    expect(tapState.waitress.cheki?.holding).toBe(true);
+    updateSimulation(tapState, RULES.chekiHoldDuration + 0.1);
+    expect(tTap.state).toBe('ready_check');
+    expect(tapState.shiftMetrics.chekiCompleted).toBe(1);
+  });
+
+  it('keeps the restaurant running during Cheki while pausing only the posing table, and preserves a full 2-item tray', () => {
+    const state = createGameState(4, 'hanna', 1280);
+    state.phase = 'playing';
+    const poseTbl = state.tables[0];
+    const otherTbl = state.tables[1];
+    poseTbl.state = 'ready_cheki';
+    poseTbl.group = makeGuest(10, 2, poseTbl.color);
+    poseTbl.hearts = 3.2;
+    poseTbl.chekiOfferTimer = 11.0;
+
+    otherTbl.state = 'ready_order';
+    otherTbl.group = makeGuest(11, 2, otherTbl.color);
+    otherTbl.hearts = 4.0;
+
+    state.cookingOrders = [{ id: 50, itemId: 'omurice', tableId: otherTbl.id, isReorder: false, cookTimer: 4.0, cookDuration: 4.0 }];
+    state.waitress.hands = [
+      { kind: 'food', itemId: 'omurice', tableId: otherTbl.id },
+      { kind: 'dirty', itemId: 'dirty', tableId: poseTbl.id },
+    ];
+
+    state.chekiHoldTableId = poseTbl.id;
+    expect(beginChekiPose(state, poseTbl)).toBe(true);
+    updateSimulation(state, 0.5);
+
+    expect(poseTbl.hearts).toBe(3.2);
+    expect(poseTbl.chekiOfferTimer).toBe(11.0);
+    expect(otherTbl.hearts).toBeLessThan(4.0);
+    expect(state.cookingOrders[0].cookTimer).toBeLessThan(4.0);
+
+    // Finish snap -> full 2-item tray preserved intact!
+    updateSimulation(state, 0.5);
+    expect(poseTbl.state).toBe('ready_check');
+    expect(state.waitress.hands).toHaveLength(2);
+    expect(state.waitress.hands[0]).toMatchObject({ kind: 'food', itemId: 'omurice' });
+    expect(state.waitress.hands[1]).toMatchObject({ kind: 'dirty', itemId: 'dirty' });
+  });
+
+  it('preserves bill/tip/colorMatched, awards flat unmultiplied score (Wai scoreMult), expires cleanly, handles walkout/closing, and snapshots party sizes 1..6', () => {
+    const runSnap = (charId: 'hanna' | 'wai', feverAndCombo: boolean, size: number) => {
+      const s = createGameState(8, charId, 1280);
+      s.phase = 'playing';
+      if (feverAndCombo) {
+        s.feverTimer = 10;
+        s.comboCount = 20;
+      }
+      const tbl = s.tables.find((t) => t.seats >= size)!;
+      const members = Array.from({ length: size }, (_, i) => createGuestMember('casual', i, size));
+      const g = { ...makeGuest(20 + size, size, tbl.color), members };
+      tbl.state = 'ready_cheki';
+      tbl.group = g;
+      tbl.hearts = 3.0;
+      tbl.billAmount = 320;
+      tbl.flairTipMult = 1.45;
+      tbl.colorMatched = true;
+      tbl.chekiOfferTimer = RULES.chekiOfferDuration;
+      s.chekiHoldTableId = tbl.id;
+      expect(beginChekiPose(s, tbl)).toBe(true);
+      updateSimulation(s, RULES.chekiHoldDuration + 0.1);
+
+      expect(tbl.state).toBe('ready_check');
+      expect(tbl.billAmount).toBe(320);
+      expect(tbl.flairTipMult).toBe(1.45);
+      expect(tbl.colorMatched).toBe(true);
+      expect(tbl.hearts).toBeCloseTo(4.0, 2);
+      expect(s.cookingOrders).toHaveLength(0);
+      expect(s.flyingTickets).toHaveLength(0);
+      expect(s.chekiPrints).toHaveLength(1);
+      expect(s.chekiPrints[0].charId).toBe(charId);
+      expect(s.chekiPrints[0].members).toHaveLength(size);
+      expect(s.chekiPrints[0].members.map((m) => m.hairColor)).toEqual(g.members.map((m) => m.hairColor));
+      return s.score;
+    };
+
+    expect(runSnap('hanna', false, 1)).toBe(RULES.score.cheki);
+    expect(runSnap('hanna', true, 2)).toBe(RULES.score.cheki);
+    expect(runSnap('hanna', false, 4)).toBe(RULES.score.cheki);
+    expect(runSnap('hanna', false, 6)).toBe(RULES.score.cheki);
+    expect(runSnap('wai', false, 1)).toBe(Math.round(RULES.score.cheki * CHARACTER_MAP.wai.stats.scoreMult));
+
+    // Zero-penalty offer expiration transitions politely to ready_check
+    const exp = createGameState(4, 'hanna', 1280);
+    exp.phase = 'playing';
+    const te = exp.tables[0];
+    te.state = 'ready_cheki';
+    te.group = makeGuest(30, 1, te.color);
+    te.hearts = 3.5;
+    te.chekiOfferTimer = 0.08;
+    updateSimulation(exp, 0.15);
+    expect(te.state).toBe('ready_check');
+    expect(exp.walkouts).toBe(0);
+    expect(exp.shiftMetrics.chekiOffersExpired).toBe(1);
+
+    // Walkout en route clears action & closing end clears Cheki state/prints
+    const wk = createGameState(4, 'hanna', 1280);
+    wk.phase = 'playing';
+    const tw = wk.tables[0];
+    tw.state = 'ready_cheki';
+    tw.group = makeGuest(31, 2, tw.color);
+    tw.hearts = 0.01;
+    tw.chekiOfferTimer = 10;
+    wk.waitress.x = tw.x + 280;
+    expect(handleTableTap(wk, tw)).toBe(true);
+    updateSimulation(wk, 0.25);
+    expect(tw.state).toBe('empty');
+    expect(wk.waitress.currentAction).toBeNull();
+    expect(wk.waitress.cheki).toBeNull();
+
+    const cl = createGameState(4, 'hanna', 1280);
+    cl.phase = 'closing';
+    cl.closingLeft = 0.05;
+    cl.chekiHoldTableId = cl.tables[0].id;
+    cl.waitress.cheki = { tableId: cl.tables[0].id, holding: true, focusProgress: 0.4, wobbleTimer: 0, snapTimer: 0, animElapsed: 0.2 };
+    cl.chekiPrints.push({
+      id: 99,
+      tableId: 1,
+      charId: 'hanna',
+      guestType: 'regular',
+      members: makeGuest(32, 1, 'crimson').members,
+      tableColor: 'crimson',
+      isVip: false,
+      size: 1,
+      startX: 400,
+      startY: 300,
+      life: 2,
+      maxLife: 3.6,
+      tiltRad: 0.08,
+    });
+    updateSimulation(cl, 0.1);
+    expect(cl.phase).toBe('ended');
+    expect(cl.waitress.cheki).toBeNull();
+    expect(cl.chekiHoldTableId).toBeNull();
+    expect(cl.chekiPrints).toHaveLength(0);
+  });
+
+  it('registers additive 3x1 Cheki sprite sheets and tray-free fallbacks for all 3 staff characters', () => {
+    for (const id of ['hanna', 'iris', 'wai'] as const) {
+      const entry = ATLAS_MANIFEST.characters[id];
+      const chekiSheet = entry.additiveSheets?.find((s) => s.id === 'cheki');
+      expect(chekiSheet, `${id} cheki sheet`).toBeDefined();
+      expect(chekiSheet!.image).toBe(`assets/atlas/${id}_cheki.webp`);
+      expect(chekiSheet!.imagePng).toBe(`assets/atlas/${id}_cheki.png`);
+      expect(chekiSheet!.cols).toBe(3);
+      expect(chekiSheet!.cell).toEqual({ w: 208, h: 240, footX: 104, footY: 236 });
+      expect(chekiSheet!.anims.cheki_anticipate).toEqual([0]);
+      expect(chekiSheet!.anims.cheki_pose).toEqual([1]);
+      expect(chekiSheet!.anims.cheki_snap).toEqual([2]);
+      expect(entry.fallbackAnims?.cheki_anticipate).toBe('idle_front');
+      expect(entry.fallbackAnims?.cheki_pose).toBe('cheer');
+      expect(entry.fallbackAnims?.cheki_snap).toBe('cheer');
+    }
+  });
+});
+
 
 

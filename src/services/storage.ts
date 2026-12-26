@@ -75,6 +75,7 @@ export function loadSettings(): GameSettings {
     reducedShake: Boolean(prefersReduced),
     tutorialCompleted: false,
     chefsTouchMode: 'accent',
+    chekiTapMode: false,
   };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -87,6 +88,7 @@ export function loadSettings(): GameSettings {
       reducedShake: p.reducedShake !== undefined ? Boolean(p.reducedShake) : defaults.reducedShake,
       tutorialCompleted: Boolean(p.tutorialCompleted),
       chefsTouchMode: p.chefsTouchMode === 'classic' ? 'classic' : 'accent',
+      chekiTapMode: Boolean(p.chekiTapMode),
     };
   } catch {
     return defaults;

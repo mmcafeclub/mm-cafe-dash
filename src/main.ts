@@ -58,6 +58,7 @@ import {
   triggerSuper,
 } from './sim/actions.ts';
 import { buildContextualCoachingTip } from './sim/coaching.ts';
+import { resetChekiFocus } from './sim/cheki.ts';
 import { getComboTierInfo } from './sim/combo.ts';
 import { updateSimulation } from './sim/simulation.ts';
 import { ACT_META, stageInputDown, stageInputUp } from './sim/stage.ts';
@@ -78,6 +79,9 @@ const UNLOCK_ALL = QA_MODE || params.get('unlockAll') === '1';
 const DIRECT_LEVEL = params.get('level') ? Number(params.get('level')) : null;
 const EMBED_MODE = params.get('embed') === '1';
 const STAGE_ENABLED = params.get('stage') !== '0';
+const CHEKI_ENABLED = params.get('cheki') !== '0';
+const FORCE_CHEKI = params.get('forceCheki') === '1';
+const CHEKI_TAP_PARAM = params.get('chekiTap') === '1';
 const TOUCH_PARAM = params.get('touch');
 
 function postToParent(type: string, payload?: Record<string, unknown>): void {
@@ -235,6 +239,7 @@ const dom = {
   btnSetSfx: el<HTMLButtonElement>('btn-set-sfx'),
   btnSetShake: el<HTMLButtonElement>('btn-set-shake'),
   btnSetTouch: el<HTMLButtonElement>('btn-set-touch'),
+  btnSetCheki: el<HTMLButtonElement>('btn-set-cheki'),
   btnResume: el<HTMLButtonElement>('btn-resume'),
   btnPauseRetry: el<HTMLButtonElement>('btn-pause-retry'),
   btnPauseStages: el<HTMLButtonElement>('btn-pause-stages'),
@@ -282,6 +287,9 @@ let touchParamOverride: 'accent' | 'classic' | null =
   TOUCH_PARAM === 'classic' ? 'classic' : TOUCH_PARAM === 'accent' ? 'accent' : null;
 const getActiveTouchMode = (): 'accent' | 'classic' =>
   touchParamOverride ?? (settings.chefsTouchMode === 'classic' ? 'classic' : 'accent');
+let chekiTapParamOverride: boolean | null = CHEKI_TAP_PARAM ? true : null;
+const getActiveChekiTapMode = (): boolean =>
+  chekiTapParamOverride ?? Boolean(settings.chekiTapMode);
 sound.applySettings(settings);
 
 let viewport: ViewportMetrics = computeViewportMetrics();
@@ -303,6 +311,11 @@ let pointerMovedEnough = false;
 let queueWasAlreadySelected = false;
 let holdPointerId: number | null = null;
 let holdOrigin = { x: 0, y: 0 };
+let chekiPointerId: number | null = null;
+let chekiPointerType = 'mouse';
+let chekiLiveCssPos = { x: 0, y: 0 };
+let chekiSteadyOrigin: { x: number; y: number } | null = null;
+let chekiWasPosing = false;
 let spPointerId: number | null = null;
 
 const seenTips: SeenTips = {
@@ -393,6 +406,9 @@ function syncSettingsUI(): void {
   const touchMode = getActiveTouchMode();
   dom.btnSetTouch.textContent = touchMode === 'classic' ? '★ Touch: 6-TAP CLASSIC' : '★ Touch: ON-TABLE';
   dom.btnSetTouch.classList.toggle('off', touchMode === 'classic');
+  const chekiTap = getActiveChekiTapMode();
+  dom.btnSetCheki.textContent = chekiTap ? '📷 Cheki: TAP STEADY' : '📷 Cheki: HOLD STILL';
+  dom.btnSetCheki.classList.toggle('off', chekiTap);
 }
 
 function toggleMasterMute(): void {
@@ -428,6 +444,7 @@ function showScreen(name: ScreenName): void {
   dom.coachPill.classList.add('hidden');
   if (name === 'stages') buildStageMap();
   if (name !== 'play') {
+    releaseChekiHold();
     sound.stopPerformanceMusic(false);
     sound.stopBgm();
   }
@@ -670,11 +687,25 @@ function releaseActiveHold(pointerId?: number): void {
   }
 }
 
+function releaseChekiHold(pointerId?: number): void {
+  if (pointerId !== undefined && chekiPointerId !== null && pointerId !== chekiPointerId) return;
+  chekiPointerId = null;
+  chekiSteadyOrigin = null;
+  chekiWasPosing = false;
+  if (gameState && !gameState.chekiTapMode) {
+    if (gameState.waitress.cheki) {
+      resetChekiFocus(gameState, 'release');
+    }
+    gameState.chekiHoldTableId = null;
+  }
+}
+
 function launchStage(levelId: number): void {
   sound.unlock();
   sound.confirm();
   clearResultTimers();
   releaseActiveHold();
+  releaseChekiHold();
   selectedLevelId = levelId;
   lastHeartsSig = '';
   lastTraySig = '';
@@ -694,6 +725,9 @@ function launchStage(levelId: number): void {
     QA_MODE,
     getActiveTouchMode(),
     STAGE_ENABLED,
+    CHEKI_ENABLED,
+    FORCE_CHEKI,
+    getActiveChekiTapMode(),
   );
   const ch = gameState.character;
   const lv = gameState.level;
@@ -793,6 +827,7 @@ function drainEvents(): void {
         sound.stageHandsFull();
         break;
       case 'stage_perf_start':
+        releaseChekiHold();
         sound.startPerformanceMusic((ev.text as StageActId) ?? 'sing');
         break;
       case 'stage_count_in':
@@ -824,6 +859,20 @@ function drainEvents(): void {
       case 'stage_perf_end':
         spPointerId = null;
         sound.stopPerformanceMusic(true);
+        break;
+      case 'cheki_offer':
+        sound.chekiOffer();
+        break;
+      case 'cheki_focus_tick':
+        sound.chekiFocusTick(ev.value ?? 0.5);
+        break;
+      case 'cheki_wobble':
+        sound.chekiWobble();
+        break;
+      case 'cheki_snap':
+        sound.chekiShutter();
+        break;
+      case 'cheki_expire':
         break;
       case 'closing':
         sound.closing();
@@ -1224,6 +1273,7 @@ function pauseGame(): void {
   if (!gameState || activeScreen !== 'play') return;
   if (gameState.phase === 'playing' || gameState.phase === 'closing' || gameState.phase === 'countdown') {
     releaseActiveHold();
+    releaseChekiHold();
     draggingQueueId = null;
     pointerMovedEnough = false;
     queueWasAlreadySelected = false;
@@ -1254,6 +1304,7 @@ function openResults(cleared: boolean, stars: number): void {
   sound.stopPerformanceMusic(false);
   sound.stopBgm();
   releaseActiveHold();
+  releaseChekiHold();
   dom.tsOverlay.classList.add('hidden');
   dom.stagePerfOverlay.classList.add('hidden');
   dom.orderDialog.classList.add('hidden');
@@ -1435,6 +1486,8 @@ dom.canvas.addEventListener('pointerdown', (ev) => {
   if (ev.button === 2 || !gameState) return;
   if (gameState.phase !== 'playing' && gameState.phase !== 'closing') return;
   if (gameState.tablesidePrompt || gameState.stagePerf) return;
+  // Ignore accidental second finger while holding steady for a Cheki shot
+  if (chekiPointerId !== null && ev.pointerId !== chekiPointerId) return;
   sound.unlock();
 
   // Tapping outside the floating order dialog closes it and immediately processes the new tap!
@@ -1445,6 +1498,7 @@ dom.canvas.addEventListener('pointerdown', (ev) => {
   }
 
   releaseActiveHold();
+  releaseChekiHold();
   const pt = getCanvasCoords(ev);
   pointerDownPos = pt;
   pointerMovedEnough = false;
@@ -1477,7 +1531,22 @@ dom.canvas.addEventListener('pointerdown', (ev) => {
     const tbl = gameState.tables.find((t) => t.id === hit.id);
     if (tbl) {
       const ok = handleTableTap(gameState, tbl, seenTips);
-      if (ok && gameState.selectedQueueId === null && gameState.waitress.hands.length < RULES.handSlots) {
+      if (ok && gameState.selectedQueueId === null && tbl.state === 'ready_cheki' && !gameState.chekiTapMode) {
+        chekiPointerId = ev.pointerId;
+        chekiPointerType = ev.pointerType || 'mouse';
+        chekiLiveCssPos = { x: ev.clientX, y: ev.clientY };
+        gameState.chekiHoldTableId = tbl.id;
+        if (gameState.waitress.cheki?.tableId === tbl.id) {
+          chekiWasPosing = true;
+          chekiSteadyOrigin = { x: ev.clientX, y: ev.clientY };
+          gameState.waitress.cheki.holding = true;
+        } else {
+          // Do not measure drift while the waitress is still walking over!
+          chekiWasPosing = false;
+          chekiSteadyOrigin = null;
+        }
+        try { dom.canvas.setPointerCapture(ev.pointerId); } catch {}
+      } else if (ok && gameState.selectedQueueId === null && gameState.waitress.hands.length < RULES.handSlots) {
         if (tbl.spill) {
           holdPointerId = ev.pointerId;
           holdOrigin = pt;
@@ -1520,10 +1589,23 @@ dom.canvas.addEventListener('pointermove', (ev) => {
   if (holdPointerId === ev.pointerId && Math.hypot(pt.x - holdOrigin.x, pt.y - holdOrigin.y) > 76) {
     releaseActiveHold(ev.pointerId);
   }
+  if (chekiPointerId === ev.pointerId) {
+    chekiLiveCssPos = { x: ev.clientX, y: ev.clientY };
+    if (chekiWasPosing && chekiSteadyOrigin && gameState.waitress.cheki && !gameState.chekiTapMode) {
+      const maxDrift =
+        chekiPointerType === 'touch' ? RULES.chekiTouchMaxDriftCssPx : RULES.chekiMaxDriftCssPx;
+      if (Math.hypot(ev.clientX - chekiSteadyOrigin.x, ev.clientY - chekiSteadyOrigin.y) > maxDrift) {
+        resetChekiFocus(gameState, 'drift');
+        chekiSteadyOrigin = { x: ev.clientX, y: ev.clientY };
+        drainEvents();
+      }
+    }
+  }
 });
 
 dom.canvas.addEventListener('pointerup', (ev) => {
   releaseActiveHold(ev.pointerId);
+  releaseChekiHold(ev.pointerId);
   if (draggingQueueId === null || !gameState) return;
   const pt = getCanvasCoords(ev);
   const droppedId = draggingQueueId;
@@ -1547,6 +1629,7 @@ dom.canvas.addEventListener('pointerup', (ev) => {
 
 dom.canvas.addEventListener('pointercancel', (ev) => {
   releaseActiveHold(ev.pointerId);
+  releaseChekiHold(ev.pointerId);
   draggingQueueId = null;
   pointerMovedEnough = false;
   queueWasAlreadySelected = false;
@@ -1555,10 +1638,12 @@ dom.canvas.addEventListener('pointercancel', (ev) => {
 
 dom.canvas.addEventListener('lostpointercapture', (ev) => {
   releaseActiveHold(ev.pointerId);
+  releaseChekiHold(ev.pointerId);
 });
 
 window.addEventListener('blur', () => {
   releaseActiveHold();
+  releaseChekiHold();
   releaseSpHold();
   draggingQueueId = null;
   pointerMovedEnough = false;
@@ -1569,9 +1654,11 @@ dom.canvas.addEventListener('contextmenu', (ev) => {
   ev.preventDefault();
   if (!gameState) return;
   releaseActiveHold();
+  releaseChekiHold();
   if (gameState.waitress.taskTimer <= 0) {
     gameState.waitress.currentAction = null;
     gameState.waitress.cleaning = null;
+    gameState.waitress.cheki = null;
     gameState.waitress.activePath = [];
     gameState.waitress.activePathKey = '';
   }
@@ -1670,6 +1757,25 @@ dom.btnSetTouch.addEventListener('click', () => {
     gameState.tableAccent = null;
     gameState.pendingPairAccentTableIds = [];
     dom.tsOverlay.classList.add('hidden');
+  }
+  syncSettingsUI();
+  sound.click();
+});
+dom.btnSetCheki.addEventListener('click', () => {
+  const nextTap = !getActiveChekiTapMode();
+  chekiTapParamOverride = null;
+  settings.chekiTapMode = nextTap;
+  if (gameState) {
+    gameState.chekiTapMode = nextTap;
+    if (nextTap) {
+      chekiPointerId = null;
+      chekiSteadyOrigin = null;
+      chekiWasPosing = false;
+      if (gameState.waitress.cheki) gameState.waitress.cheki.holding = true;
+    } else if (gameState.waitress.cheki) {
+      gameState.waitress.cheki.holding = false;
+      gameState.chekiHoldTableId = null;
+    }
   }
   syncSettingsUI();
   sound.click();
@@ -1847,6 +1953,7 @@ window.addEventListener('keyup', (ev) => {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && activeScreen === 'play') {
     releaseActiveHold();
+    releaseChekiHold();
     pauseGame();
   }
 });
@@ -1868,6 +1975,24 @@ function mainLoop(timestamp: number): void {
 
   if (gameState && activeScreen === 'play') {
     updateSimulation(gameState, dt, seenTips);
+    if (chekiPointerId !== null) {
+      if (
+        !chekiWasPosing &&
+        gameState.waitress.cheki &&
+        gameState.waitress.cheki.tableId === gameState.chekiHoldTableId
+      ) {
+        chekiWasPosing = true;
+        chekiSteadyOrigin = { ...chekiLiveCssPos };
+      } else if (
+        gameState.chekiHoldTableId === null &&
+        !gameState.waitress.cheki &&
+        gameState.waitress.currentAction?.type !== 'take_cheki'
+      ) {
+        chekiPointerId = null;
+        chekiSteadyOrigin = null;
+        chekiWasPosing = false;
+      }
+    }
     drainEvents();
     updateHUD();
     renderGameScene(ctx, gameState, {
