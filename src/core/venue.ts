@@ -12,7 +12,127 @@
 import { STAGE_H } from './config.ts';
 import type { SafeInsets, TableColor, TableConfig, VenueLayout } from './types.ts';
 
+interface RectBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+interface TablePreset {
+  id: number;
+  seats: 2 | 4 | 6;
+  u: number;
+  v: number;
+  color: TableColor;
+}
+
+const OBSTACLE_PAD = 14;
+
+/**
+ * 10 distinct level-indexed floorplan presets using normalized dining-room
+ * coordinates (`u` in [-1, 1] across left-to-right dining span, `v` in [0, 1]
+ * across top-to-bottom table rows) so every shift looks & routes freshly while
+ * keeping generous walking aisles across 16:10 (1152), 16:9 (1280), and wider.
+ */
+const LEVEL_LAYOUTS: Record<number, TablePreset[]> = {
+  // L1 (active 1,2,4,5): Cozy wide 2x2 Bistro Square
+  1: [
+    { id: 1, seats: 2, u: -0.62, v: 0.05, color: 'crimson' },
+    { id: 2, seats: 4, u: 0.62, v: 0.08, color: 'gold' },
+    { id: 3, seats: 2, u: 0.96, v: 0.06, color: 'sage' },
+    { id: 4, seats: 4, u: -0.62, v: 0.92, color: 'sage' },
+    { id: 5, seats: 2, u: 0.62, v: 0.95, color: 'plum' },
+    { id: 6, seats: 4, u: 0.92, v: 0.95, color: 'gold' },
+  ],
+  // L2 (active 1,2,3,4,5): Tea Salon V-Chevron
+  2: [
+    { id: 1, seats: 2, u: -0.95, v: 0.0, color: 'sage' },
+    { id: 2, seats: 4, u: 0.0, v: 0.16, color: 'plum' },
+    { id: 3, seats: 2, u: 0.95, v: 0.0, color: 'gold' },
+    { id: 4, seats: 4, u: -0.62, v: 0.96, color: 'crimson' },
+    { id: 5, seats: 2, u: 0.62, v: 0.96, color: 'gold' },
+    { id: 6, seats: 4, u: 0.92, v: 0.96, color: 'sage' },
+  ],
+  // L3: Classic Lunch 3x2
+  3: [
+    { id: 1, seats: 2, u: -0.95, v: 0.04, color: 'gold' },
+    { id: 2, seats: 4, u: 0.0, v: 0.04, color: 'crimson' },
+    { id: 3, seats: 2, u: 0.95, v: 0.04, color: 'plum' },
+    { id: 4, seats: 4, u: -0.9, v: 0.96, color: 'sage' },
+    { id: 5, seats: 2, u: 0.0, v: 0.96, color: 'gold' },
+    { id: 6, seats: 4, u: 0.9, v: 0.96, color: 'crimson' },
+  ],
+  // L4: Family Staggered Aisles (three 4-seaters)
+  4: [
+    { id: 1, seats: 4, u: -0.92, v: 0.04, color: 'plum' },
+    { id: 2, seats: 2, u: -0.02, v: 0.04, color: 'sage' },
+    { id: 3, seats: 2, u: 0.92, v: 0.14, color: 'crimson' },
+    { id: 4, seats: 2, u: -0.92, v: 0.94, color: 'gold' },
+    { id: 5, seats: 4, u: -0.02, v: 0.96, color: 'plum' },
+    { id: 6, seats: 4, u: 0.92, v: 0.96, color: 'sage' },
+  ],
+  // L5: Critic's Diamond Gallery
+  5: [
+    { id: 1, seats: 2, u: -0.96, v: 0.18, color: 'plum' },
+    { id: 2, seats: 4, u: 0.0, v: 0.02, color: 'crimson' },
+    { id: 3, seats: 2, u: 0.96, v: 0.18, color: 'sage' },
+    { id: 4, seats: 4, u: -0.9, v: 0.96, color: 'gold' },
+    { id: 5, seats: 2, u: 0.0, v: 0.96, color: 'plum' },
+    { id: 6, seats: 4, u: 0.9, v: 0.96, color: 'crimson' },
+  ],
+  // L6: Bistro Grill Twin-Lanes
+  6: [
+    { id: 1, seats: 2, u: -0.96, v: 0.02, color: 'sage' },
+    { id: 2, seats: 2, u: -0.04, v: 0.14, color: 'gold' },
+    { id: 3, seats: 4, u: 0.9, v: 0.04, color: 'crimson' },
+    { id: 4, seats: 4, u: -0.9, v: 0.94, color: 'plum' },
+    { id: 5, seats: 4, u: 0.06, v: 0.96, color: 'sage' },
+    { id: 6, seats: 2, u: 0.96, v: 0.88, color: 'gold' },
+  ],
+  // L7: Date Night Alcoves
+  7: [
+    { id: 1, seats: 2, u: -0.96, v: 0.08, color: 'crimson' },
+    { id: 2, seats: 2, u: 0.0, v: 0.02, color: 'plum' },
+    { id: 3, seats: 2, u: 0.96, v: 0.08, color: 'gold' },
+    { id: 4, seats: 4, u: -0.88, v: 0.94, color: 'sage' },
+    { id: 5, seats: 2, u: 0.04, v: 0.96, color: 'crimson' },
+    { id: 6, seats: 4, u: 0.9, v: 0.94, color: 'plum' },
+  ],
+  // L8: Grand Booth Right-Wing (6p Booth Gold)
+  8: [
+    { id: 1, seats: 2, u: -0.96, v: 0.04, color: 'plum' },
+    { id: 2, seats: 4, u: -0.04, v: 0.06, color: 'sage' },
+    { id: 3, seats: 2, u: 0.94, v: 0.04, color: 'crimson' },
+    { id: 4, seats: 4, u: -0.9, v: 0.94, color: 'crimson' },
+    { id: 5, seats: 2, u: -0.06, v: 0.94, color: 'sage' },
+    { id: 6, seats: 6, u: 0.88, v: 0.96, color: 'gold' },
+  ],
+  // L9: Prime Steakhouse Center Booth (6p Booth Crimson)
+  9: [
+    { id: 1, seats: 4, u: -0.9, v: 0.04, color: 'plum' },
+    { id: 2, seats: 2, u: 0.0, v: 0.02, color: 'crimson' },
+    { id: 3, seats: 4, u: 0.9, v: 0.04, color: 'gold' },
+    { id: 4, seats: 2, u: -0.96, v: 0.94, color: 'sage' },
+    { id: 5, seats: 2, u: 0.96, v: 0.94, color: 'gold' },
+    { id: 6, seats: 6, u: 0.0, v: 0.96, color: 'crimson' },
+  ],
+  // L10: M.M. Full House Royal Finale (6p Booth Plum left-wing)
+  10: [
+    { id: 1, seats: 2, u: -0.94, v: 0.04, color: 'gold' },
+    { id: 2, seats: 4, u: 0.02, v: 0.06, color: 'crimson' },
+    { id: 3, seats: 2, u: 0.96, v: 0.04, color: 'sage' },
+    { id: 4, seats: 2, u: 0.06, v: 0.94, color: 'crimson' },
+    { id: 5, seats: 4, u: 0.9, v: 0.94, color: 'gold' },
+    { id: 6, seats: 6, u: -0.88, v: 0.96, color: 'plum' },
+  ],
+};
+
 function makeTable2(id: number, x: number, y: number, color: TableColor): TableConfig {
+  const standPoints = [
+    { x, y: y - 54 },
+    { x, y: y + 62 },
+  ];
   return {
     id,
     seats: 2,
@@ -25,11 +145,16 @@ function makeTable2(id: number, x: number, y: number, color: TableColor): TableC
       { x: x - 72, y: y + 2, facing: 'right' },
       { x: x + 72, y: y + 2, facing: 'left' },
     ],
-    stand: { x, y: y + 70 },
+    standPoints,
+    stand: standPoints[1],
   };
 }
 
 function makeTable4(id: number, x: number, y: number, color: TableColor): TableConfig {
+  const standPoints = [
+    { x: x - 92, y: y + 6 },
+    { x: x + 92, y: y + 6 },
+  ];
   return {
     id,
     seats: 4,
@@ -44,11 +169,16 @@ function makeTable4(id: number, x: number, y: number, color: TableColor): TableC
       { x: x - 38, y: y + 54, facing: 'back' },
       { x: x + 38, y: y + 54, facing: 'back' },
     ],
-    stand: { x: x + 106, y: y + 8 },
+    standPoints,
+    stand: standPoints[0],
   };
 }
 
 function makeBooth6(id: number, x: number, y: number, color: TableColor): TableConfig {
+  const standPoints = [
+    { x: x - 106, y: y + 8 },
+    { x: x + 106, y: y + 8 },
+  ];
   return {
     id,
     seats: 6,
@@ -66,7 +196,47 @@ function makeBooth6(id: number, x: number, y: number, color: TableColor): TableC
       { x: x, y: y + 58, facing: 'back' },
       { x: x + 52, y: y + 58, facing: 'back' },
     ],
-    stand: { x: x - 116, y: y + 10 },
+    standPoints,
+    stand: standPoints[0],
+  };
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function boxClearance(x: number, y: number, tbl: TableConfig): number {
+  const dx = Math.max(0, Math.abs(x - tbl.x) - tbl.w / 2);
+  const dy = Math.max(0, Math.abs(y - tbl.y) - tbl.h / 2);
+  return Math.hypot(dx, dy);
+}
+
+function insideRect(x: number, y: number, r: RectBounds): boolean {
+  return x > r.minX && x < r.maxX && y > r.minY && y < r.maxY;
+}
+
+function pickClearStand(
+  ax: number,
+  ay: number,
+  tables: TableConfig[],
+  bounds: RectBounds,
+): { x: number; y: number } {
+  const offsets = [
+    { dx: 28, dy: 8 },
+    { dx: -28, dy: 8 },
+    { dx: 0, dy: 28 },
+    { dx: 0, dy: -26 },
+  ];
+  for (const off of offsets) {
+    const sx = clamp(Math.round(ax + off.dx), bounds.minX, bounds.maxX);
+    const sy = clamp(Math.round(ay + off.dy), bounds.minY, bounds.maxY);
+    if (tables.every((t) => boxClearance(sx, sy, t) >= 16)) {
+      return { x: sx, y: sy };
+    }
+  }
+  return {
+    x: clamp(Math.round(ax), bounds.minX, bounds.maxX),
+    y: clamp(Math.round(ay), bounds.minY, bounds.maxY),
   };
 }
 
@@ -74,6 +244,7 @@ export function computeVenueLayout(
   stageW = 1280,
   safeInsets: SafeInsets = { top: 0, right: 0, bottom: 0, left: 0 },
   hasBooth = false,
+  levelId = 1,
 ): VenueLayout {
   const clampedW = Math.max(1120, Math.min(1560, Math.round(stageW)));
   const floorX = 16;
@@ -119,33 +290,125 @@ export function computeVenueLayout(
   const w1x = passX + passW - 94;
   const wy = passY + 64;
 
-  // 3×2 dining floor grid with generous walk aisles and 4 brand runner colors
-  const colOffset = Math.round(Math.min(286, diningSpan * 0.34));
-  const row1Y = floorY + 266;
-  const row2Y = floorY + 476;
+  // Per-level dining floor presets with rotating runner palettes
+  const presets = LEVEL_LAYOUTS[levelId] ?? LEVEL_LAYOUTS[1];
+  const halfCol = Math.round(Math.min(282, (diningSpan - 210) / 2));
+  const topY = floorY + 258;
+  const botY = floorY + 482;
 
-  const t1 = makeTable2(1, diningCenterX - colOffset, row1Y, 'crimson');
-  const t2 = makeTable4(2, diningCenterX, row1Y, 'gold');
-  const t3 = makeTable2(3, diningCenterX + colOffset, row1Y, 'sage');
-  const t4 = makeTable4(4, diningCenterX - colOffset, row2Y, 'plum');
-  const t5 = makeTable2(5, diningCenterX, row2Y, 'crimson');
-  const t6 = hasBooth
-    ? makeBooth6(6, diningCenterX + colOffset, row2Y, 'gold')
-    : makeTable4(6, diningCenterX + colOffset, row2Y, 'sage');
+  const tables: TableConfig[] = presets.map((p) => {
+    const seats: 2 | 4 | 6 = p.id === 6 ? (hasBooth ? 6 : p.seats === 6 ? 4 : p.seats) : p.seats;
+    const rawX = Math.round(diningCenterX + p.u * halfCol);
+    const rawY = Math.round(topY + p.v * (botY - topY));
+    const halfSpanX = seats === 6 ? 98 : seats === 4 ? 86 : 94;
+    const x = clamp(rawX, diningLeft + halfSpanX, diningRight - halfSpanX);
+    const y = seats === 2
+      ? clamp(rawY, passY + passH + 68, floorY + floorH - 58)
+      : clamp(rawY, passY + passH + 86, floorY + floorH - 82);
+    if (seats === 6) return makeBooth6(p.id, x, y, p.color);
+    if (seats === 4) return makeTable4(p.id, x, y, p.color);
+    return makeTable2(p.id, x, y, p.color);
+  });
 
-  const midY = Math.round((row1Y + row2Y) / 2) + 8;
-  const upperY = passY + passH + 54;
-  const makeSpillAnchor = (ax: number, ay: number) => {
-    const cx = Math.max(diningLeft + 34, Math.min(diningRight - 34, ax));
-    const sx = Math.max(diningLeft + 34, Math.min(diningRight - 34, cx + 28));
-    return { x: cx, y: ay, stand: { x: sx, y: ay + 18 } };
+  const walkBounds: RectBounds = {
+    minX: diningLeft + 6,
+    maxX: diningRight - 6,
+    minY: passY + passH + 22,
+    maxY: floorY + floorH - 16,
   };
-  const floorSpillAnchors = [
-    makeSpillAnchor(diningCenterX - Math.round(colOffset * 0.52), midY),
-    makeSpillAnchor(diningCenterX + Math.round(colOffset * 0.52), midY),
-    makeSpillAnchor(diningCenterX - Math.round(colOffset * 0.55), upperY),
-    makeSpillAnchor(diningCenterX + Math.round(colOffset * 0.55), upperY),
-  ];
+
+  // Post-filter each table's candidate standPoints to stay in walkable bounds & clear of other tables
+  for (const tbl of tables) {
+    const otherRects: RectBounds[] = tables
+      .filter((o) => o.id !== tbl.id)
+      .map((o) => ({
+        minX: o.x - o.w / 2 - OBSTACLE_PAD,
+        minY: o.y - o.h / 2 - OBSTACLE_PAD,
+        maxX: o.x + o.w / 2 + OBSTACLE_PAD,
+        maxY: o.y + o.h / 2 + OBSTACLE_PAD,
+      }));
+    const valid = tbl.standPoints
+      .filter((pt) => pt.x >= walkBounds.minX && pt.x <= walkBounds.maxX && pt.y >= walkBounds.minY && pt.y <= walkBounds.maxY)
+      .filter((pt) => otherRects.every((r) => !insideRect(pt.x, pt.y, r)));
+    if (valid.length > 0) {
+      tbl.standPoints = valid;
+    } else {
+      tbl.standPoints = [
+        {
+          x: clamp(tbl.standPoints[0].x, walkBounds.minX, walkBounds.maxX),
+          y: clamp(tbl.standPoints[0].y, walkBounds.minY, walkBounds.maxY),
+        },
+      ];
+    }
+    tbl.stand = tbl.standPoints[0];
+  }
+
+  // Dynamic, collision-free floor spill anchors (guaranteed >= 36px clearance from all tables)
+  const spillBounds: RectBounds = {
+    minX: diningLeft + 34,
+    maxX: diningRight - 34,
+    minY: passY + passH + 42,
+    maxY: floorY + floorH - 36,
+  };
+  const candidates: Array<{ x: number; y: number }> = [];
+  for (let gx = spillBounds.minX; gx <= spillBounds.maxX; gx += 32) {
+    for (let gy = spillBounds.minY; gy <= spillBounds.maxY; gy += 28) {
+      if (tables.every((t) => boxClearance(gx, gy, t) >= 36)) {
+        candidates.push({ x: Math.round(gx), y: Math.round(gy) });
+      }
+    }
+  }
+  const chosen: Array<{ x: number; y: number }> = [];
+  if (candidates.length > 0) {
+    const seedX = diningCenterX - Math.round(halfCol * 0.45);
+    const seedY = passY + passH + 54;
+    let first = candidates[0];
+    let bestD = Infinity;
+    for (const c of candidates) {
+      const d = Math.hypot(c.x - seedX, c.y - seedY);
+      if (d < bestD) {
+        bestD = d;
+        first = c;
+      }
+    }
+    chosen.push(first);
+    while (chosen.length < 4 && chosen.length < candidates.length) {
+      let bestCand = candidates[0];
+      let maxMinDist = -1;
+      for (const c of candidates) {
+        let minDist = Infinity;
+        for (const picked of chosen) {
+          minDist = Math.min(minDist, Math.hypot(c.x - picked.x, c.y - picked.y));
+        }
+        if (minDist > maxMinDist) {
+          maxMinDist = minDist;
+          bestCand = c;
+        }
+      }
+      if (maxMinDist < 48) break;
+      chosen.push(bestCand);
+    }
+  }
+  const floorSpillAnchors = chosen.map((c) => ({
+    x: c.x,
+    y: c.y,
+    stand: pickClearStand(c.x, c.y, tables, walkBounds),
+  }));
+
+  // Pick a clear spawn spot in the mid-aisle near center-left
+  const idealSpawnX = diningCenterX - Math.round(halfCol * 0.48);
+  const idealSpawnY = Math.round((topY + botY) / 2) + 8;
+  let spawn = { x: idealSpawnX, y: idealSpawnY };
+  if (tables.some((t) => boxClearance(spawn.x, spawn.y, t) < 28) && candidates.length > 0) {
+    let bestDist = Infinity;
+    for (const c of candidates) {
+      const d = Math.hypot(c.x - idealSpawnX, c.y - idealSpawnY);
+      if (d < bestDist) {
+        bestDist = d;
+        spawn = { x: c.x, y: c.y };
+      }
+    }
+  }
 
   return {
     stageW: clampedW,
@@ -187,8 +450,8 @@ export function computeVenueLayout(
       stand: { x: dropX + dropW / 2, y: dropY + dropH + 34 },
     },
     floorSpillAnchors,
-    spawn: { x: diningCenterX - Math.round(colOffset * 0.48), y: Math.round((row1Y + row2Y) / 2) + 8 },
-    tables: [t1, t2, t3, t4, t5, t6],
+    spawn,
+    tables,
     hasBooth,
     backdropImage: undefined,
   };

@@ -284,6 +284,7 @@ let draggingQueueId: number | null = null;
 let dragPos = { x: 0, y: 0 };
 let pointerDownPos = { x: 0, y: 0 };
 let pointerMovedEnough = false;
+let queueWasAlreadySelected = false;
 let holdPointerId: number | null = null;
 let holdOrigin = { x: 0, y: 0 };
 
@@ -341,7 +342,12 @@ function handleResize(): void {
   }
 
   if (gameState) {
-    const newLayout = computeVenueLayout(viewport.stageW, viewport.safeInsets, Boolean(gameState.level.boothTableId));
+    const newLayout = computeVenueLayout(
+      viewport.stageW,
+      viewport.safeInsets,
+      Boolean(gameState.level.boothTableId),
+      gameState.level.id,
+    );
     relayoutGameState(gameState, newLayout);
   }
 }
@@ -427,7 +433,7 @@ function buildRoster(): void {
       <div class="roster-meta">
         <span class="roster-name">${ch.name}</span>
         <span class="roster-tag">${ch.roleTag}</span>
-        <span class="roster-super-mini">${ch.special.icon} ${ch.special.name}</span>
+        <span class="roster-super-mini">${ch.feverBonus.icon} ${ch.feverBonus.name}</span>
       </div>
     `;
     card.addEventListener('click', () => {
@@ -469,8 +475,8 @@ function selectCharacter(charId: CharacterId, animate: boolean): void {
   dom.heroWatermark.textContent = ch.name;
   dom.heroRoleTag.textContent = ch.roleTag;
   dom.heroName.textContent = ch.name;
-  dom.heroSuperIcon.textContent = ch.special.icon;
-  dom.heroSuperName.textContent = ch.special.name;
+  dom.heroSuperIcon.textContent = ch.feverBonus.icon;
+  dom.heroSuperName.textContent = ch.feverBonus.name;
   dom.heroTacticHint.textContent = ch.tacticHint;
 
   dom.heroArtImg.classList.remove('enter');
@@ -725,7 +731,7 @@ function drainEvents(): void {
       }
       case 'special':
         sound.special();
-        showCutin(gameState.character.name, `${ev.text ?? gameState.character.special.name}!`);
+        showCutin(gameState.character.name, '⚡ RUSH!');
         break;
       case 'fever_start':
         sound.feverStart();
@@ -900,9 +906,18 @@ function updateHUD(force = false): void {
   }
 
   const feverOn = gameState.feverTimer > 0;
-  dom.hudFeverChip.classList.toggle('hidden', !feverOn);
-  dom.hudFeverWrap.classList.toggle('active', feverOn);
-  dom.hudFeverLbl.textContent = feverOn ? '×2 PTS · ×1.5 TIP' : 'FEVER';
+  const peakOn = gameState.peakHourTimer > 0;
+  const fb = gameState.character.feverBonus;
+  dom.hudFeverChip.classList.toggle('hidden', !feverOn && !peakOn);
+  if (feverOn || peakOn) {
+    dom.hudFeverChip.textContent = feverOn ? `FEVER · ${fb.shortLabel}` : `PEAK · ${fb.shortLabel}`;
+  }
+  dom.hudFeverWrap.classList.toggle('active', feverOn || peakOn);
+  dom.hudFeverLbl.textContent = feverOn
+    ? `${fb.icon} ${fb.shortLabel} · ×2`
+    : peakOn
+      ? `PEAK · ${fb.shortLabel}`
+      : 'FEVER';
   const feverPct = feverOn
     ? (gameState.feverTimer / gameState.feverDuration) * 100
     : gameState.feverCharge;
@@ -975,7 +990,7 @@ function updateHUD(force = false): void {
     dom.coachPill.classList.add('hidden');
   }
 
-  // Super Orb
+  // RUSH Orb (universal 10s speed boost on cooldown)
   const isActive = gameState.specialTimer > 0;
   const isReady = gameState.specialCharge >= 100 && !isActive;
   dom.btnSuper.classList.toggle('active', isActive);
@@ -983,10 +998,15 @@ function updateHUD(force = false): void {
   dom.btnSuper.disabled = !isReady || (gameState.phase !== 'playing' && gameState.phase !== 'closing');
   const ringLen = 276.46;
   const ringFrac = isActive
-    ? gameState.specialTimer / gameState.character.special.duration
+    ? gameState.specialTimer / RULES.rushDuration
     : gameState.specialCharge / 100;
   dom.superRingArc.style.strokeDashoffset = String(ringLen * (1 - Math.max(0, Math.min(1, ringFrac))));
-  dom.superOrbPct.textContent = isActive ? `${gameState.specialTimer.toFixed(1)}s` : isReady ? 'GO!' : `${Math.round(gameState.specialCharge)}%`;
+  const cdLeft = Math.ceil((1 - gameState.specialCharge / 100) * RULES.rushCooldown);
+  dom.superOrbPct.textContent = isActive
+    ? `${gameState.specialTimer.toFixed(1)}s`
+    : isReady
+      ? 'RUSH!'
+      : `${cdLeft}s`;
 
   // Tableside Finishing Overlay sync
   const ts = gameState.tablesidePrompt;
@@ -1022,6 +1042,9 @@ function pauseGame(): void {
   if (!gameState || activeScreen !== 'play') return;
   if (gameState.phase === 'playing' || gameState.phase === 'closing' || gameState.phase === 'countdown') {
     releaseActiveHold();
+    draggingQueueId = null;
+    pointerMovedEnough = false;
+    queueWasAlreadySelected = false;
     gameState.prevPhase = gameState.phase;
     gameState.phase = 'paused';
     dom.overlayPause.classList.remove('hidden');
@@ -1242,6 +1265,7 @@ dom.canvas.addEventListener('pointerdown', (ev) => {
 
   if (hit?.type === 'queue') {
     const id = Number(hit.id);
+    queueWasAlreadySelected = gameState.selectedQueueId === id;
     draggingQueueId = id;
     dragPos = pt;
     gameState.selectedQueueId = id;
@@ -1251,6 +1275,7 @@ dom.canvas.addEventListener('pointerdown', (ev) => {
   }
 
   if (hit?.type === 'floor_spill') {
+    gameState.selectedQueueId = null;
     const spId = Number(hit.id);
     if (handleFloorSpillTap(gameState, spId) && gameState.waitress.hands.length < RULES.handSlots) {
       holdPointerId = ev.pointerId;
@@ -1259,6 +1284,7 @@ dom.canvas.addEventListener('pointerdown', (ev) => {
       try { dom.canvas.setPointerCapture(ev.pointerId); } catch {}
     }
   } else if (hit?.type === 'table_accent') {
+    gameState.selectedQueueId = null;
     tapTableAccent(gameState);
   } else if (hit?.type === 'table') {
     const tbl = gameState.tables.find((t) => t.id === hit.id);
@@ -1279,8 +1305,10 @@ dom.canvas.addEventListener('pointerdown', (ev) => {
       }
     }
   } else if (hit?.type === 'kitchen_window') {
+    gameState.selectedQueueId = null;
     handlePassWindowTap(gameState, Number(hit.id));
   } else if (hit?.type === 'dish_drop') {
+    gameState.selectedQueueId = null;
     handleDishDropTap(gameState);
   } else {
     gameState.selectedQueueId = null;
@@ -1309,7 +1337,9 @@ dom.canvas.addEventListener('pointerup', (ev) => {
   if (draggingQueueId === null || !gameState) return;
   const pt = getCanvasCoords(ev);
   const droppedId = draggingQueueId;
+  const wasAlreadySelected = queueWasAlreadySelected;
   draggingQueueId = null;
+  queueWasAlreadySelected = false;
   if (pointerMovedEnough) {
     const hit = hitTestScene(gameState, pt.x, pt.y);
     if (hit?.type === 'table') {
@@ -1317,21 +1347,32 @@ dom.canvas.addEventListener('pointerup', (ev) => {
         sound.softDeny();
       }
     }
+    gameState.selectedQueueId = null;
     drainEvents();
+  } else if (wasAlreadySelected) {
+    gameState.selectedQueueId = null;
   }
+  pointerMovedEnough = false;
 });
 
 dom.canvas.addEventListener('pointercancel', (ev) => {
   releaseActiveHold(ev.pointerId);
   draggingQueueId = null;
   pointerMovedEnough = false;
+  queueWasAlreadySelected = false;
+  if (gameState) gameState.selectedQueueId = null;
 });
 
 dom.canvas.addEventListener('lostpointercapture', (ev) => {
   releaseActiveHold(ev.pointerId);
 });
 
-window.addEventListener('blur', () => releaseActiveHold());
+window.addEventListener('blur', () => {
+  releaseActiveHold();
+  draggingQueueId = null;
+  pointerMovedEnough = false;
+  queueWasAlreadySelected = false;
+});
 
 dom.canvas.addEventListener('contextmenu', (ev) => {
   ev.preventDefault();
@@ -1492,6 +1533,7 @@ dom.traySlots.forEach((btn, idx) => {
   btn.addEventListener('click', () => {
     if (!gameState) return;
     sound.unlock();
+    gameState.selectedQueueId = null;
     handleTraySlotTap(gameState, idx);
     drainEvents();
   });

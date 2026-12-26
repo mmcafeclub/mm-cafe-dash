@@ -1,6 +1,7 @@
 import { CHARACTER_MAP, LEVEL_MAP, RULES } from '../core/config.ts';
 import type { CharacterId, ChefsTouchMode, GameState, SafeInsets, TableState, VenueLayout } from '../core/types.ts';
 import { computeVenueLayout } from '../core/venue.ts';
+import { pickBestStandPoint } from './pathing.ts';
 
 let uidCounter = 1;
 export function nextUid(): number {
@@ -18,7 +19,7 @@ export function createGameState(
   const ch = CHARACTER_MAP[charId];
   const lv = LEVEL_MAP[levelId] ?? LEVEL_MAP[1];
   const hasBooth = Boolean(lv.boothTableId);
-  const layout = computeVenueLayout(stageW, safeInsets, hasBooth);
+  const layout = computeVenueLayout(stageW, safeInsets, hasBooth, lv.id);
   const activeSet = new Set(lv.activeTables);
 
   const tables: TableState[] = layout.tables
@@ -104,7 +105,7 @@ export function createGameState(
     floorSpillsSpawnedCount: 0,
     floorSpillCooldown: 22,
 
-    specialCharge: 0,
+    specialCharge: 65,
     specialTimer: 0,
 
     shakeTimer: 0,
@@ -218,7 +219,9 @@ export function relayoutGameState(state: GameState, newLayout: VenueLayout): voi
     tbl.w = cfg.w;
     tbl.h = cfg.h;
     tbl.chairs = cfg.chairs;
+    tbl.standPoints = cfg.standPoints;
     tbl.stand = cfg.stand;
+    tbl.color = cfg.color;
   }
 
   for (const sp of state.floorSpills) {
@@ -297,8 +300,15 @@ export function relayoutGameState(state: GameState, newLayout: VenueLayout): voi
     } else if (typeof cur.targetId === 'number') {
       const tbl = state.tables.find((t) => t.id === cur.targetId);
       if (tbl) {
-        cur.x = tbl.stand.x;
-        cur.y = tbl.stand.y;
+        const best = pickBestStandPoint(
+          newLayout,
+          state.tables,
+          { x: state.waitress.x, y: state.waitress.y },
+          tbl.standPoints.length ? tbl.standPoints : [tbl.stand],
+          new Set([tbl.id]),
+        ).point;
+        cur.x = best.x;
+        cur.y = best.y;
         if (state.waitress.taskTimer > 0 || state.waitress.cleaning) {
           state.waitress.taskTargetX = tbl.x;
           state.waitress.taskTargetY = tbl.y;

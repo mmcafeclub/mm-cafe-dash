@@ -80,12 +80,20 @@ export interface CharacterConfig {
     patience: number;
     tip: number;
     serveHearts: number;
+    scoreMult: number;
   };
   special: {
-    id: 'rush' | 'sparkle' | 'hospitality';
+    id: 'rush';
     icon: string;
     name: string;
     duration: number;
+  };
+  feverBonus: {
+    id: 'express_clean' | 'sparkle' | 'hospitality';
+    icon: string;
+    name: string;
+    shortLabel: string;
+    desc: string;
   };
   lines: {
     select: string[];
@@ -208,6 +216,7 @@ export interface TableConfig {
   isBooth?: boolean;
   chairs: ChairPos[];
   stand: { x: number; y: number };
+  standPoints: Array<{ x: number; y: number }>;
 }
 
 export interface PassWindowLayout {

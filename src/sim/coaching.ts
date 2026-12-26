@@ -7,8 +7,8 @@ import type { GameState } from '../core/types.ts';
 export function buildContextualCoachingTip(state: GameState): string {
   const m = state.shiftMetrics;
 
-  if (state.character.id === 'wai' && state.walkouts > 0 && m.specialReadyUnusedSeconds >= 3) {
-    return 'Tip: Trigger Warm Hospitality when hearts drop low — it rescues every guest and freezes patience.';
+  if (state.character.id === 'wai' && state.walkouts > 0 && state.feverCount === 0) {
+    return 'Tip: Chain actions to trigger Fever — Warm Hospitality rescues every guest to 5♥ and freezes patience.';
   }
   if (state.walkouts > 0) {
     return 'Tip: Watch flashing 1-heart tables first — avoiding walkouts protects your CHAIN and reputation.';
@@ -20,7 +20,7 @@ export function buildContextualCoachingTip(state: GameState): string {
     return 'Tip: Route around wet floor puddles — or hold on them with a free hand to clear them for +120.';
   }
   if (state.character.id === 'iris' && m.irisCharmActivations > 0 && m.irisCharmChecks === 0) {
-    return 'Tip: Wait until 1–2 tables want their bill before activating Starlight Charm to double their tips.';
+    return 'Tip: Bank high-value checks for Fever or Peak Hour — Starlight Charm doubles tips during both!';
   }
   if (m.colorMissesWhenMatchAvailable > 0) {
     return 'Tip: Match guests to tables with the same color & symbol for +50 and bonus patience.';
@@ -29,7 +29,7 @@ export function buildContextualCoachingTip(state: GameState): string {
     return 'Tip: Commit to each walk instead of redirecting mid-aisle — crisp routes keep your CHAIN growing.';
   }
   if (m.specialReadyUnusedSeconds >= 8) {
-    return `Tip: Trigger ${state.character.special.name} sooner once the orb hits 100%.`;
+    return 'Tip: Pop ⚡ RUSH as soon as the cooldown finishes for 10 seconds of burst speed.';
   }
   if (state.finalStars > 0 && state.finalStars < 3) {
     return 'Tip: Reach 3★ to unlock the next shift — match colors, hold cleans cleanly, and protect your CHAIN.';

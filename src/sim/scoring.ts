@@ -1,5 +1,6 @@
 import { RULES } from '../core/config.ts';
 import type { GameState, LevelConfig, TableState } from '../core/types.ts';
+import { isSignatureBonusActive } from './combo.ts';
 
 export function computeStars(score: number, level: LevelConfig, survived: boolean): number {
   if (!survived) return 0;
@@ -33,7 +34,7 @@ export function computeCheckPayout(
   const baseTip = Math.round(tbl.billAmount * RULES.tipRate * ratio * baseTipMult);
 
   const charmActive =
-    state.character.special.id === 'sparkle' && (opts?.assumeCharm ?? state.specialTimer > 0);
+    state.character.feverBonus.id === 'sparkle' && (opts?.assumeCharm ?? isSignatureBonusActive(state));
   const tipWithCharm = charmActive
     ? Math.round(tbl.billAmount * RULES.tipRate * ratio * baseTipMult * RULES.irisCharmTipMult)
     : baseTip;

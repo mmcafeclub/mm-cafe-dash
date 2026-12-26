@@ -16,7 +16,7 @@ import {
   shiftQueueTargets,
   spawnParticles,
 } from './actions.ts';
-import { breakCombo, updateComboAndFever } from './combo.ts';
+import { breakCombo, isSignatureBonusActive, updateComboAndFever } from './combo.ts';
 import { createGuestMember } from './guestAppearance.ts';
 import { enqueueKitchenTicket, purgeTableFromKitchen, updateKitchen } from './kitchen.ts';
 import { computeWalkPath } from './pathing.ts';
@@ -276,7 +276,7 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
   const ch = state.character;
   const lv = state.level;
   const w = state.waitress;
-  const heartsFrozen = (ch.special.id === 'hospitality' && state.specialTimer > 0) || state.feverTimer > 0;
+  const heartsFrozen = state.feverTimer > 0 || (ch.feverBonus.id === 'hospitality' && state.peakHourTimer > 0);
 
   if (state.specialCharge >= 100 && state.specialTimer <= 0) {
     state.shiftMetrics.specialReadyUnusedSeconds += dt;
@@ -335,7 +335,11 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
     }
   }
 
-  if (state.specialTimer > 0) state.specialTimer = Math.max(0, state.specialTimer - dt);
+  if (state.specialTimer > 0) {
+    state.specialTimer = Math.max(0, state.specialTimer - dt);
+  } else {
+    state.specialCharge = Math.min(100, state.specialCharge + (dt / RULES.rushCooldown) * 100);
+  }
   updateComboAndFever(state, dt);
 
   // Queue guests
@@ -669,8 +673,8 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
       w.moving = false;
 
       if (c.active) {
-        const rushTaskMult = ch.special.id === 'rush' && state.specialTimer > 0 ? 0.72 : 1.0;
-        const effectiveDur = Math.max(0.45, baseDuration * ch.stats.busTime * rushTaskMult);
+        const hannaCleanMult = ch.feverBonus.id === 'express_clean' && isSignatureBonusActive(state) ? 0.5 : 1.0;
+        const effectiveDur = Math.max(0.35, baseDuration * ch.stats.busTime * hannaCleanMult);
         const nextProgress = Math.min(1.0, curProgress + dt / effectiveDur);
         c.animPhase += dt;
         c.scrubSfxTimer -= dt;
@@ -745,10 +749,9 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
         w.activePathKey = '';
         beginTask(state, target);
       } else {
-        const rushMult = ch.special.id === 'rush' && state.specialTimer > 0 ? 1.55 : 1.0;
-        const feverMult = state.feverTimer > 0 ? RULES.feverSpeedMult : 1.0;
+        const rushMult = state.specialTimer > 0 ? RULES.rushSpeedMult : 1.0;
         const slipMult = w.slipTimer > 0 ? RULES.slipSpeedMult : 1.0;
-        const speedMult = ch.stats.speed * rushMult * feverMult * slipMult;
+        const speedMult = ch.stats.speed * rushMult * slipMult;
         const speed = RULES.baseSpeed * speedMult;
         let budget = speed * dt;
 

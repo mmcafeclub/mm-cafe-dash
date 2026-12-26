@@ -1,5 +1,6 @@
 import { RULES, TABLE_COLOR_META } from '../core/config.ts';
 import type { GameState, SeenTips, TableState } from '../core/types.ts';
+import { isSignatureBonusActive } from '../sim/combo.ts';
 import { computeWalkPath } from '../sim/pathing.ts';
 import { cosmeticRange, lerp } from '../sim/rng.ts';
 import { computeCheckPayout } from '../sim/scoring.ts';
@@ -620,7 +621,8 @@ function drawCleanProgressBar(
  * Urgent low-patience tables sort last so critical requests are never occluded.
  */
 function drawTableSignals(c: CanvasRenderingContext2D, state: GameState, rc: RenderContextState): void {
-  const heartsFrozen = (state.character.special.id === 'hospitality' && state.specialTimer > 0) || state.feverTimer > 0;
+  const heartsFrozen =
+    state.feverTimer > 0 || (state.character.feverBonus.id === 'hospitality' && state.peakHourTimer > 0);
   const wClean = state.waitress.cleaning;
   const active = state.tables
     .filter(
@@ -690,9 +692,9 @@ function drawTableSignals(c: CanvasRenderingContext2D, state: GameState, rc: Ren
       });
       drawHeartMeter(c, tbl.x, bubbleY - 36, tbl.hearts, tbl.maxHearts, heartsFrozen, rc.uiClock);
     } else if (tbl.state === 'ready_check') {
-      // Iris Starlight Charm halo behind check bubble when active
-      const irisActive = state.character.special.id === 'sparkle' && state.specialTimer > 0;
-      const irisReady = state.character.special.id === 'sparkle' && state.specialCharge >= 100 && !irisActive;
+      // Iris Starlight Charm halo behind check bubble when Fever or Peak Hour is active
+      const irisActive = state.character.feverBonus.id === 'sparkle' && isSignatureBonusActive(state);
+      const irisReady = state.character.feverBonus.id === 'sparkle' && !irisActive && state.feverCharge >= 75;
       if (irisActive) {
         c.save();
         const hp = 1 + Math.sin(rc.uiClock * 10) * 0.1;
@@ -980,7 +982,8 @@ function drawQueueCard(
   rc: RenderContextState,
 ): void {
   const isHover = rc.hoverTarget?.type === 'queue' && rc.hoverTarget.id === g.id;
-  const heartsFrozen = (state.character.special.id === 'hospitality' && state.specialTimer > 0) || state.feverTimer > 0;
+  const heartsFrozen =
+    state.feverTimer > 0 || (state.character.feverBonus.id === 'hospitality' && state.peakHourTimer > 0);
   const meta = TABLE_COLOR_META[g.colorTag];
   c.save();
 
@@ -1137,13 +1140,13 @@ function drawActiveDestination(c: CanvasRenderingContext2D, state: GameState, rc
   const act = w.currentAction;
   if (!act) return;
 
-  const hannaExpress = state.character.special.id === 'rush' && state.specialTimer > 0;
+  const rushActive = state.specialTimer > 0;
   c.save();
 
   if (w.taskTimer <= 0 && !w.cleaning) {
-    // Honest route line computed with the exact same aisle-corner pathfinder as simulation movement
-    c.strokeStyle = hannaExpress ? 'rgba(227, 176, 75, 0.85)' : 'rgba(28, 23, 25, 0.32)';
-    c.lineWidth = hannaExpress ? 4.4 : 3.2;
+    // Honest route line computed with the exact same visibility-graph pathfinder as simulation movement
+    c.strokeStyle = rushActive ? 'rgba(227, 176, 75, 0.85)' : 'rgba(28, 23, 25, 0.32)';
+    c.lineWidth = rushActive ? 4.4 : 3.2;
     c.setLineDash([8, 6]);
     c.beginPath();
     c.moveTo(w.x, w.y - 4);

@@ -59,16 +59,6 @@ function segmentClear(a: Point, b: Point, obstacles: Rect[]): boolean {
   return true;
 }
 
-function uniqueSorted(nums: number[], tolerance = 18): number[] {
-  const sorted = [...nums].sort((a, b) => a - b);
-  const out: number[] = [];
-  for (const n of sorted) {
-    if (out.length === 0 || n - out[out.length - 1] > tolerance) {
-      out.push(Math.round(n));
-    }
-  }
-  return out;
-}
 
 function polylineLength(from: Point, pts: Point[]): number {
   let total = 0;
@@ -80,20 +70,15 @@ function polylineLength(from: Point, pts: Point[]): number {
   return total;
 }
 
-/**
- * Computes a short, deterministic, obstacle-avoiding polyline from `from` to `to`
- * using the dining room's natural aisle lanes.
- * Returns `[to]` immediately whenever the straight line is unobstructed.
- */
-export function computeWalkPath(
-  layout: VenueLayout,
-  tables: TableState[],
-  from: Point,
-  to: Point,
-  ignoreTableIds?: Set<number>,
-): Point[] {
-  if (Math.hypot(to.x - from.x, to.y - from.y) <= 8) return [{ x: to.x, y: to.y }];
+export function computePathLength(from: Point, path: Point[]): number {
+  return polylineLength(from, path);
+}
 
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function buildObstacles(tables: TableState[], from: Point, to: Point, ignoreTableIds?: Set<number>): Rect[] {
   const obstacles: Rect[] = [];
   for (const t of tables) {
     if (ignoreTableIds?.has(t.id)) continue;
@@ -107,75 +92,195 @@ export function computeWalkPath(
     if (pointInRect(from, rect) || pointInRect(to, rect)) continue;
     obstacles.push(rect);
   }
+  return obstacles;
+}
 
+function getWalkBounds(layout: VenueLayout): Rect {
+  const minX = layout.queueZone.x + layout.queueZone.w + 14;
+  const maxX = Math.max(minX + 120, layout.stageW - 128);
+  const minY = layout.kitchen.y + layout.kitchen.h + 20;
+  const maxY = layout.floor.y + layout.floor.h - 14;
+  return { minX, maxX, minY, maxY };
+}
+
+/** String-pulls any collinear or redundant intermediate waypoints. */
+function simplifyPath(from: Point, raw: Point[], obstacles: Rect[]): Point[] {
+  if (raw.length <= 1) return raw;
+  const out: Point[] = [];
+  let anchor = from;
+  let i = 0;
+  while (i < raw.length) {
+    let farthest = i;
+    for (let j = raw.length - 1; j > i; j--) {
+      if (segmentClear(anchor, raw[j], obstacles)) {
+        farthest = j;
+        break;
+      }
+    }
+    out.push(raw[farthest]);
+    anchor = raw[farthest];
+    i = farthest + 1;
+  }
+  return out;
+}
+
+/**
+ * Computes the exact shortest unobstructed Euclidean path from `from` to `to`
+ * using a 2D Visibility Graph + Dijkstra over inflated obstacle corners.
+ * Returns `[to]` immediately whenever the straight line is unobstructed.
+ */
+export function computeWalkPath(
+  layout: VenueLayout,
+  tables: TableState[],
+  from: Point,
+  to: Point,
+  ignoreTableIds?: Set<number>,
+): Point[] {
+  if (Math.hypot(to.x - from.x, to.y - from.y) <= 8) return [{ x: to.x, y: to.y }];
+
+  const obstacles = buildObstacles(tables, from, to, ignoreTableIds);
   if (obstacles.length === 0 || segmentClear(from, to, obstacles)) {
     return [{ x: to.x, y: to.y }];
   }
 
-  // Derive horizontal and vertical aisle lanes from the actual table layout.
-  const colXs = uniqueSorted(tables.map((t) => t.x));
-  const rowYs = uniqueSorted(tables.map((t) => t.y));
+  const bounds = getWalkBounds(layout);
+  const nodes: Point[] = [{ x: from.x, y: from.y }, { x: to.x, y: to.y }];
 
-  const aisleYs: number[] = [layout.kitchen.y + layout.kitchen.h + 34];
-  for (let i = 0; i < rowYs.length - 1; i++) {
-    aisleYs.push(Math.round((rowYs[i] + rowYs[i + 1]) / 2));
+  for (const r of obstacles) {
+    const corners: Point[] = [
+      { x: r.minX - 2, y: r.minY - 2 },
+      { x: r.maxX + 2, y: r.minY - 2 },
+      { x: r.minX - 2, y: r.maxY + 2 },
+      { x: r.maxX + 2, y: r.maxY + 2 },
+    ];
+    for (const v of corners) {
+      if (v.x < bounds.minX || v.x > bounds.maxX || v.y < bounds.minY || v.y > bounds.maxY) continue;
+      if (obstacles.some((o) => pointInRect(v, o))) continue;
+      nodes.push(v);
+    }
   }
-  aisleYs.push(layout.floor.y + layout.floor.h - 24);
 
-  const leftEdge = layout.queueZone.x + layout.queueZone.w + 26;
-  const rightEdge = Math.max(leftEdge + 200, layout.stageW - 142);
-  const aisleXs: number[] = [leftEdge];
-  for (let i = 0; i < colXs.length - 1; i++) {
-    aisleXs.push(Math.round((colXs[i] + colXs[i + 1]) / 2));
+  const n = nodes.length;
+  const dist = new Array<number>(n).fill(Infinity);
+  const prev = new Array<number>(n).fill(-1);
+  const visited = new Array<boolean>(n).fill(false);
+  dist[0] = 0;
+
+  for (let iter = 0; iter < n; iter++) {
+    let u = -1;
+    let best = Infinity;
+    for (let i = 0; i < n; i++) {
+      if (!visited[i] && dist[i] < best) {
+        best = dist[i];
+        u = i;
+      }
+    }
+    if (u === -1 || u === 1) break;
+    visited[u] = true;
+
+    for (let v = 0; v < n; v++) {
+      if (visited[v] || v === u) continue;
+      const w = Math.hypot(nodes[v].x - nodes[u].x, nodes[v].y - nodes[u].y);
+      const alt = dist[u] + w;
+      if (alt + 1e-6 >= dist[v]) continue;
+      if (segmentClear(nodes[u], nodes[v], obstacles)) {
+        dist[v] = alt;
+        prev[v] = u;
+      }
+    }
   }
-  aisleXs.push(rightEdge);
 
-  const uniqAisleXs = uniqueSorted(aisleXs);
-  const uniqAisleYs = uniqueSorted(aisleYs);
+  if (prev[1] !== -1) {
+    const rev: Point[] = [];
+    let cur = 1;
+    while (cur > 0) {
+      rev.push(nodes[cur]);
+      cur = prev[cur];
+    }
+    rev.reverse();
+    return simplifyPath(from, rev, obstacles);
+  }
 
-  let bestPath: Point[] | null = null;
+  // Rare disconnected fallback: test clamped 1-corner aisle detours before straight line
+  const laneYs = [bounds.minY + 8, bounds.maxY - 8];
+  const laneXs = [bounds.minX + 8, bounds.maxX - 8];
+  let bestFallback: Point[] | null = null;
   let bestLen = Infinity;
-
-  const tryCandidate = (pts: Point[]): void => {
-    let prev = from;
+  const tryCand = (pts: Point[]) => {
+    let p0 = from;
     for (const p of pts) {
-      if (!segmentClear(prev, p, obstacles)) return;
-      prev = p;
+      if (!segmentClear(p0, p, obstacles)) return;
+      p0 = p;
     }
     const len = polylineLength(from, pts);
     if (len < bestLen) {
       bestLen = len;
-      bestPath = pts;
+      bestFallback = pts;
     }
   };
+  for (const ay of laneYs) tryCand([{ x: from.x, y: ay }, { x: to.x, y: ay }, { x: to.x, y: to.y }]);
+  for (const ax of laneXs) tryCand([{ x: ax, y: from.y }, { x: ax, y: to.y }, { x: to.x, y: to.y }]);
+  return bestFallback ?? [{ x: to.x, y: to.y }];
+}
 
-  // 1-corner candidates (minimal detours first)
-  for (const ax of uniqAisleXs) {
-    tryCandidate([{ x: ax, y: from.y }, { x: to.x, y: to.y }]);
-    tryCandidate([{ x: ax, y: to.y }, { x: to.x, y: to.y }]);
-  }
-  for (const ay of uniqAisleYs) {
-    tryCandidate([{ x: from.x, y: ay }, { x: to.x, y: to.y }]);
-    tryCandidate([{ x: to.x, y: ay }, { x: to.x, y: to.y }]);
-  }
-  tryCandidate([{ x: to.x, y: from.y }, { x: to.x, y: to.y }]);
-  tryCandidate([{ x: from.x, y: to.y }, { x: to.x, y: to.y }]);
+/**
+ * Evaluates all reachable stand-point candidates and returns the one with the
+ * strictly shortest unobstructed path from `from`.
+ */
+export function pickBestStandPoint(
+  layout: VenueLayout,
+  tables: TableState[],
+  from: Point,
+  candidates: Point[],
+  ignoreTableIds?: Set<number>,
+): { point: Point; path: Point[]; length: number } {
+  const list = candidates.length > 0 ? candidates : [from];
+  let bestPoint = list[0];
+  let bestPath = computeWalkPath(layout, tables, from, bestPoint, ignoreTableIds);
+  let bestLen = computePathLength(from, bestPath);
 
-  if (bestPath) return bestPath;
-
-  // 2-corner candidates along aisle corridors (max 3 waypoints including `to`)
-  for (const ay of uniqAisleYs) {
-    tryCandidate([{ x: from.x, y: ay }, { x: to.x, y: ay }, { x: to.x, y: to.y }]);
-  }
-  for (const ax of uniqAisleXs) {
-    tryCandidate([{ x: ax, y: from.y }, { x: ax, y: to.y }, { x: to.x, y: to.y }]);
-  }
-  for (const ax of uniqAisleXs) {
-    for (const ay of uniqAisleYs) {
-      tryCandidate([{ x: ax, y: ay }, { x: to.x, y: ay }, { x: to.x, y: to.y }]);
-      tryCandidate([{ x: ax, y: ay }, { x: ax, y: to.y }, { x: to.x, y: to.y }]);
+  for (let i = 1; i < list.length; i++) {
+    const pt = list[i];
+    const path = computeWalkPath(layout, tables, from, pt, ignoreTableIds);
+    const len = computePathLength(from, path);
+    if (len < bestLen) {
+      bestLen = len;
+      bestPoint = pt;
+      bestPath = path;
     }
   }
+  return { point: bestPoint, path: bestPath, length: bestLen };
+}
 
-  return bestPath ?? [{ x: to.x, y: to.y }];
+/**
+ * Generates valid walkable, obstacle-clear cardinal stand candidates around a
+ * floor spill puddle so the waitress approaches from the nearest open side.
+ */
+export function getFloorSpillStandCandidates(
+  layout: VenueLayout,
+  tables: TableState[],
+  x: number,
+  y: number,
+  fallbackStand: Point,
+): Point[] {
+  const bounds = getWalkBounds(layout);
+  const raw: Point[] = [
+    { x: x - 32, y: y + 8 },
+    { x: x + 32, y: y + 8 },
+    { x, y: y - 26 },
+    { x, y: y + 30 },
+  ];
+  const valid = raw
+    .map((p) => ({
+      x: Math.round(clamp(p.x, bounds.minX, bounds.maxX)),
+      y: Math.round(clamp(p.y, bounds.minY, bounds.maxY)),
+    }))
+    .filter((p) =>
+      tables.every((t) => {
+        const dx = Math.max(0, Math.abs(p.x - t.x) - t.w / 2);
+        const dy = Math.max(0, Math.abs(p.y - t.y) - t.h / 2);
+        return Math.hypot(dx, dy) >= OBSTACLE_PAD;
+      }),
+    );
+  return valid.length > 0 ? valid : [fallbackStand];
 }

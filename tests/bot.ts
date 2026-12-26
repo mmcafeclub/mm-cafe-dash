@@ -11,6 +11,7 @@ import {
   tapOrderDialogSeat,
   triggerSuper,
 } from '../src/sim/actions.ts';
+import { isSignatureBonusActive } from '../src/sim/combo.ts';
 import { createSeededRng, setCosmeticRng, setRng } from '../src/sim/rng.ts';
 import { updateSimulation } from '../src/sim/simulation.ts';
 import { createGameState } from '../src/sim/state.ts';
@@ -156,42 +157,14 @@ export function runPolicyShift(opts: PolicyShiftOptions): PolicyShiftResult {
         }
       }
 
-      // 2. Policy-specific Special timing
+      // 2. Universal RUSH trigger whenever active floor work exists (or closing)
       if (policy !== 'service_only' && state.specialCharge >= 100 && state.specialTimer <= 0) {
-        const ch = state.character;
-        if (policy === 'common') {
-          triggerSuper(state);
-        } else if (policy === 'hanna_route' && ch.special.id === 'rush') {
-          const carryingFood = state.waitress.hands.some((h) => h.kind === 'food' && !h.orphaned);
-          const readyCount = state.passWindows.filter((w) => w.state === 'ready').length;
-          if (carryingFood || readyCount >= 2 || state.serveStreak >= 1 || state.phase === 'closing') {
-            triggerSuper(state);
-          }
-        } else if (policy === 'iris_checks' && ch.special.id === 'sparkle') {
-          const readyChecks = state.tables.filter((t) => t.state === 'ready_check');
-          const eatingSoon = state.tables.filter((t) => t.state === 'eating' && t.eatTimer <= 5.5);
-          const hasVipCheck = readyChecks.some((t) => Boolean(t.group?.spec.vip));
-          const anyUrgent =
-            readyChecks.some((t) => t.hearts <= 2.3) || state.tables.some((t) => t.group && t.hearts <= 1.8);
-          if (
-            readyChecks.length >= 2 ||
-            (readyChecks.length >= 1 && (hasVipCheck || eatingSoon.length >= 1)) ||
-            anyUrgent ||
-            (state.phase === 'closing' && readyChecks.length >= 1)
-          ) {
-            triggerSuper(state);
-          }
-        } else if (policy === 'wai_recovery' && ch.special.id === 'hospitality') {
-          const lowTable = state.tables.some((t) => t.group && t.hearts <= 2.7);
-          const lowQueue = state.queue.some((g) => g.hearts <= 2.7);
-          const peakBusy =
-            state.peakHourTimer > 0 && state.tables.filter((t) => t.group !== null).length >= 3;
-          const closingLow =
-            state.phase === 'closing' && state.tables.some((t) => t.group && t.hearts <= 3.5);
-          if (lowTable || lowQueue || peakBusy || closingLow) {
-            triggerSuper(state);
-          }
-        } else {
+        const hasActiveWork =
+          state.phase === 'closing' ||
+          state.tables.some((t) => t.group !== null || t.state === 'dirty' || t.spill !== null) ||
+          state.passWindows.some((pw) => pw.state === 'ready') ||
+          state.floorSpills.length > 0;
+        if (hasActiveWork) {
           triggerSuper(state);
         }
       }
@@ -221,16 +194,19 @@ export function runPolicyShift(opts: PolicyShiftOptions): PolicyShiftResult {
         const hasFreeHand = w.hands.length < RULES.handSlots;
         const hasDirtyOrOrphan = w.hands.some((h) => h.kind === 'dirty' || h.orphaned);
         const heldFood = w.hands.filter((h) => h.kind === 'food' && !h.orphaned);
-        const irisHoldingChecks =
-          policy === 'iris_checks' &&
-          state.character.special.id === 'sparkle' &&
-          state.specialTimer <= 0 &&
-          state.specialCharge >= 75 &&
-          state.phase === 'playing';
+        const progress = state.elapsed / Math.max(1, state.level.duration);
+        const nextPeak = state.level.peakHours[state.peakHoursTriggered];
+        const isPeakImminent = nextPeak !== undefined && nextPeak - progress <= 0.08;
         const irisCharmActive =
           policy === 'iris_checks' &&
-          state.character.special.id === 'sparkle' &&
-          state.specialTimer > 0;
+          state.character.feverBonus.id === 'sparkle' &&
+          isSignatureBonusActive(state);
+        const irisHoldingChecks =
+          policy === 'iris_checks' &&
+          state.character.feverBonus.id === 'sparkle' &&
+          !irisCharmActive &&
+          state.phase === 'playing' &&
+          (state.feverCharge >= 72 || isPeakImminent);
 
         let acted = false;
 

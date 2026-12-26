@@ -11,6 +11,7 @@ import type {
 } from '../core/types.ts';
 import { addFeverCharge, getScoreMultiplier, registerComboAction } from './combo.ts';
 import { fillPassWindows } from './kitchen.ts';
+import { getFloorSpillStandCandidates, pickBestStandPoint } from './pathing.ts';
 import { cosmeticChoice, cosmeticRange, randChoice, randRange } from './rng.ts';
 import { computeCheckPayout, computeStars } from './scoring.ts';
 import { nextUid } from './state.ts';
@@ -123,9 +124,8 @@ export function launchFlyingCoins(state: GameState, x: number, y: number, count 
   }
 }
 
-export function addSpecialCharge(state: GameState, kind: keyof typeof RULES.specialCharge): void {
-  if (state.specialTimer > 0) return;
-  state.specialCharge = Math.min(100, state.specialCharge + RULES.specialCharge[kind]);
+export function addSpecialCharge(_state: GameState, _kind: keyof typeof RULES.specialCharge): void {
+  // Universal RUSH now recharges purely via time-based cooldown (RULES.rushCooldown) in simulation.ts.
 }
 
 /**
@@ -175,7 +175,8 @@ export function awardScore(state: GameState, opts: AwardScoreOptions): number {
   const multMode = opts.multMode ?? (opts.base > 0 ? 'combo_and_fever' : 'flat');
   const applyMult = multMode === 'combo_and_fever';
   const mult = applyMult && opts.base > 0 ? getScoreMultiplier(state) : 1.0;
-  const b = Math.round(opts.base * mult);
+  const charMult = opts.base > 0 ? state.character.stats.scoreMult : 1.0;
+  const b = Math.round(opts.base * mult * charMult);
   const t = Math.round(tipRaw * (applyMult && state.feverTimer > 0 ? 1.5 : 1.0));
   state.tipScore += Math.max(0, t);
   state.score = Math.max(0, state.score + b + t);
@@ -336,6 +337,7 @@ export function seatGroupAtTable(state: GameState, groupId: number, tableId: num
   const tbl = state.tables.find((t) => t.id === tableId);
   if (qIdx === -1 || !tbl) return false;
   if (tbl.state !== 'empty') {
+    if (state.selectedQueueId === groupId) state.selectedQueueId = null;
     softDeny(state, tbl.x, tbl.y - 46, tbl.state === 'dirty' ? 'Clean First' : 'Occupied');
     return false;
   }
@@ -497,18 +499,37 @@ export function handleTableTap(state: GameState, tbl: TableState, seenTips?: See
 
   if (state.selectedQueueId !== null) {
     const g = state.queue.find((q) => q.id === state.selectedQueueId);
-    if (tbl.state === 'empty' && g) {
+    if (!g) {
+      state.selectedQueueId = null;
+    } else if (tbl.state === 'empty') {
       if (tbl.seats >= g.size) {
         return seatGroupAtTable(state, g.id, tbl.id, seenTips);
       }
       softDeny(state, tbl.x, tbl.y - 46, `Needs ${g.size} Seats`);
       return false;
-    }
-    if (g && (tbl.state === 'dirty' || tbl.state === 'browsing' || tbl.state === 'eating' || tbl.state === 'walking_in')) {
-      softDeny(state, tbl.x, tbl.y - 46, tbl.state === 'dirty' ? 'Clean First' : 'Occupied');
+    } else if (
+      tbl.state === 'dirty' ||
+      tbl.spill !== null ||
+      tbl.state === 'ready_order' ||
+      tbl.state === 'ready_reorder' ||
+      tbl.state === 'ready_check' ||
+      (tbl.state === 'waiting_food' && w.hands.some((h) => h.kind === 'food' && h.itemId === tbl.orderItemId))
+    ) {
+      state.selectedQueueId = null;
+    } else {
+      state.selectedQueueId = null;
+      softDeny(state, tbl.x, tbl.y - 46, 'Occupied');
       return false;
     }
   }
+
+  const targetStand = pickBestStandPoint(
+    state.layout,
+    state.tables,
+    { x: w.x, y: w.y },
+    tbl.standPoints.length ? tbl.standPoints : [tbl.stand],
+    new Set([tbl.id]),
+  ).point;
 
   // Table spill takes priority while guests are eating
   if (tbl.spill) {
@@ -519,15 +540,15 @@ export function handleTableTap(state: GameState, tbl: TableState, seenTips?: See
     const ok = setDestinationAction(state, {
       type: 'clean_table_spill',
       targetId: tbl.id,
-      x: tbl.stand.x,
-      y: tbl.stand.y,
+      x: targetStand.x,
+      y: targetStand.y,
     });
     if (ok) addTapRipple(state, tbl.x, tbl.y, '#D49A24', Math.max(tbl.w, tbl.h) * 0.56);
     return ok;
   }
 
   if (tbl.state === 'ready_order' || tbl.state === 'ready_reorder') {
-    const ok = setDestinationAction(state, { type: 'take_order', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+    const ok = setDestinationAction(state, { type: 'take_order', targetId: tbl.id, x: targetStand.x, y: targetStand.y });
     if (ok) addTapRipple(state, tbl.x, tbl.y, '#C41E2A', Math.max(tbl.w, tbl.h) * 0.52);
     return ok;
   }
@@ -535,7 +556,7 @@ export function handleTableTap(state: GameState, tbl: TableState, seenTips?: See
   if (tbl.state === 'waiting_food') {
     const hasMatch = w.hands.some((h) => h.kind === 'food' && h.itemId === tbl.orderItemId);
     if (hasMatch) {
-      const ok = setDestinationAction(state, { type: 'serve_food', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+      const ok = setDestinationAction(state, { type: 'serve_food', targetId: tbl.id, x: targetStand.x, y: targetStand.y });
       if (ok) addTapRipple(state, tbl.x, tbl.y, '#4F8A6E', Math.max(tbl.w, tbl.h) * 0.54);
       return ok;
     }
@@ -545,7 +566,7 @@ export function handleTableTap(state: GameState, tbl: TableState, seenTips?: See
   }
 
   if (tbl.state === 'ready_check') {
-    const ok = setDestinationAction(state, { type: 'collect_check', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+    const ok = setDestinationAction(state, { type: 'collect_check', targetId: tbl.id, x: targetStand.x, y: targetStand.y });
     if (ok) addTapRipple(state, tbl.x, tbl.y, '#E3B04B', Math.max(tbl.w, tbl.h) * 0.52);
     return ok;
   }
@@ -555,7 +576,7 @@ export function handleTableTap(state: GameState, tbl: TableState, seenTips?: See
       softDeny(state, tbl.x, tbl.y - 46, 'Free a Hand!');
       return false;
     }
-    const ok = setDestinationAction(state, { type: 'bus_table', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+    const ok = setDestinationAction(state, { type: 'bus_table', targetId: tbl.id, x: targetStand.x, y: targetStand.y });
     if (ok) addTapRipple(state, tbl.x, tbl.y, '#7D5438', Math.max(tbl.w, tbl.h) * 0.52);
     return ok;
   }
@@ -570,11 +591,18 @@ export function handleFloorSpillTap(state: GameState, spillId: number): boolean 
     softDeny(state, sp.x, sp.y - 34, 'Free a Hand!');
     return false;
   }
+  const candidates = getFloorSpillStandCandidates(state.layout, state.tables, sp.x, sp.y, sp.stand);
+  const targetStand = pickBestStandPoint(
+    state.layout,
+    state.tables,
+    { x: state.waitress.x, y: state.waitress.y },
+    candidates,
+  ).point;
   const ok = setDestinationAction(state, {
     type: 'clean_floor_spill',
     targetId: sp.id,
-    x: sp.stand.x,
-    y: sp.stand.y,
+    x: targetStand.x,
+    y: targetStand.y,
   });
   if (ok) addTapRipple(state, sp.x, sp.y, '#D49A24', 44);
   return ok;
@@ -878,7 +906,7 @@ export function completeCleaningTask(
 export function beginTask(state: GameState, action: ActionItem): void {
   const w = state.waitress;
   const ch = state.character;
-  const rushTaskMult = ch.special.id === 'rush' && state.specialTimer > 0 ? 0.72 : 1.0;
+  const rushTaskMult = state.specialTimer > 0 ? RULES.rushTaskMult : 1.0;
 
   clearHandoff(state);
   w.taskTargetX = action.x;
@@ -1135,8 +1163,8 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
       state.shiftMetrics.doubleServesCount += 1;
     }
 
-    const expressActive = ch.special.id === 'rush' && state.specialTimer > 0;
-    if (expressActive && state.serveStreak >= 2) {
+    const rushActive = state.specialTimer > 0;
+    if (ch.id === 'hanna' && rushActive && state.serveStreak >= 2) {
       state.shiftMetrics.hannaExpressStreakSaves += 1;
     }
 
@@ -1156,7 +1184,7 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
         0,
         tbl.x,
         tbl.y - 102,
-        expressActive ? 'EXPRESS DOUBLE!' : 'DOUBLE SERVE!',
+        rushActive ? 'RUSH DOUBLE!' : 'DOUBLE SERVE!',
         true,
       );
       state.events.push({ type: 'double_serve', value: 2 });
@@ -1167,7 +1195,7 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
         0,
         tbl.x,
         tbl.y - 102,
-        expressActive ? 'EXPRESS TRIPLE!' : 'TRIPLE SERVE!',
+        rushActive ? 'RUSH TRIPLE!' : 'TRIPLE SERVE!',
         true,
       );
       state.events.push({ type: 'double_serve', value: 3 });
@@ -1287,66 +1315,16 @@ export function triggerSuper(state: GameState): boolean {
   if (state.phase !== 'playing' && state.phase !== 'closing') return false;
   if (state.specialTimer > 0 || state.specialCharge < 100) return false;
 
-  const ch = state.character;
   state.specialCharge = 0;
-  state.specialTimer = ch.special.duration;
-  state.shakeTimer = Math.max(state.shakeTimer, 0.28);
-  state.shakeMag = Math.max(state.shakeMag, 6);
-  state.hitStopTimer = Math.max(state.hitStopTimer, 0.04);
-  holdPose(state, 'cheer', 0.85);
-  sayLine(state, 'special', 1.7);
+  state.specialTimer = RULES.rushDuration;
+  state.shakeTimer = Math.max(state.shakeTimer, 0.24);
+  state.shakeMag = Math.max(state.shakeMag, 5.5);
+  state.hitStopTimer = Math.max(state.hitStopTimer, 0.035);
+  holdPose(state, 'cheer', 0.65);
+  sayLine(state, 'special', 1.4);
 
-  if (ch.special.id === 'sparkle') {
-    state.shiftMetrics.irisCharmActivations += 1;
-    for (const g of state.queue) g.hearts = Math.min(g.maxHearts, g.hearts + 2);
-    for (const t of state.tables) if (t.group) t.hearts = Math.min(t.maxHearts, t.hearts + 2);
-  } else if (ch.special.id === 'hospitality') {
-    let rescuedCount = 0;
-    let totalRestored = 0;
-
-    for (const g of state.queue) {
-      const prev = g.hearts;
-      const delta = Math.max(0, g.maxHearts - prev);
-      if (delta >= 0.15) totalRestored += delta;
-      if (prev <= 2.4 && delta >= 0.15) {
-        rescuedCount += 1;
-        addFloat(state, g.x, g.y - 44, `RESCUED! +${delta.toFixed(1)}♥`, '#4F8A6E', 15, true);
-        spawnParticles(state, g.x, g.y - 16, 10, 'heart', '#4F8A6E');
-      } else if (delta >= 0.35) {
-        addFloat(state, g.x, g.y - 40, `+${delta.toFixed(1)}♥`, '#EA7484', 14);
-        spawnParticles(state, g.x, g.y - 14, 5, 'heart', '#EA7484');
-      }
-      g.hearts = g.maxHearts;
-    }
-
-    for (const t of state.tables) {
-      if (!t.group) continue;
-      const prev = t.hearts;
-      const delta = Math.max(0, t.maxHearts - prev);
-      if (delta >= 0.15) totalRestored += delta;
-      if (prev <= 2.4 && delta >= 0.15) {
-        rescuedCount += 1;
-        t.reactionTimer = 0.65;
-        t.pulseTimer = 0.45;
-        addFloat(state, t.x, t.y - 84, `RESCUED! +${delta.toFixed(1)}♥`, '#4F8A6E', 16, true);
-        spawnParticles(state, t.x, t.y - 20, 10, 'heart', '#4F8A6E');
-      } else if (delta >= 0.35) {
-        t.reactionTimer = 0.45;
-        addFloat(state, t.x, t.y - 78, `+${delta.toFixed(1)}♥`, '#EA7484', 14);
-        spawnParticles(state, t.x, t.y - 16, 5, 'heart', '#EA7484');
-      }
-      t.hearts = t.maxHearts;
-    }
-
-    state.shiftMetrics.waiRescues += rescuedCount;
-    state.shiftMetrics.waiHeartsRestored += totalRestored;
-    if (rescuedCount > 0) {
-      addFloat(state, state.waitress.x, state.waitress.y - 118, `RESCUED ${rescuedCount}!`, '#4F8A6E', 18, true);
-      state.events.push({ type: 'wai_rescue', value: rescuedCount, x: state.waitress.x, y: state.waitress.y });
-    }
-  }
-
-  state.events.push({ type: 'special', text: ch.special.name });
-  spawnConfetti(state, state.waitress.x, state.waitress.y - 60, 26);
+  state.events.push({ type: 'special', text: 'RUSH' });
+  spawnParticles(state, state.waitress.x, state.waitress.y - 36, 12, 'star', '#F6C95B');
+  spawnConfetti(state, state.waitress.x, state.waitress.y - 60, 22);
   return true;
 }

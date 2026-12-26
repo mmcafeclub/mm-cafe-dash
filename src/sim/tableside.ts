@@ -211,7 +211,6 @@ export function tapTableAccent(state: GameState): boolean {
       life: 1.25,
       vy: -36,
     });
-    state.specialCharge = Math.min(100, state.specialCharge + 10);
     addFeverCharge(state, 12);
     spawnFlairParticles(state, anchor.x, anchor.y, flairType, 12, true);
     state.events.push({ type: 'accent_hit', value: 3, x: anchor.x, y: anchor.y });
@@ -235,7 +234,6 @@ export function tapTableAccent(state: GameState): boolean {
       life: 1.1,
       vy: -38,
     });
-    state.specialCharge = Math.min(100, state.specialCharge + 6);
     addFeverCharge(state, 8);
     spawnFlairParticles(state, anchor.x, anchor.y, flairType, 7, true);
     state.events.push({ type: 'accent_hit', value: 2, x: anchor.x, y: anchor.y });
@@ -359,7 +357,6 @@ export function resolveTablesidePrompt(state: GameState): void {
       life: 1.35,
       vy: -36,
     });
-    state.specialCharge = Math.min(100, state.specialCharge + RULES.specialCharge.tableside);
     addFeverCharge(state, 14);
     state.hitStopTimer = Math.max(state.hitStopTimer, 0.04);
     state.shakeTimer = Math.max(state.shakeTimer, 0.16);

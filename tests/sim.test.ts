@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { MENU, RULES } from '../src/core/config.ts';
+import { CHARACTER_MAP, LEVELS, MENU, RULES } from '../src/core/config.ts';
 import { computeVenueLayout } from '../src/core/venue.ts';
 import {
   clearAdditiveSheets,
@@ -30,7 +30,7 @@ import {
 import { buildContextualCoachingTip } from '../src/sim/coaching.ts';
 import { addFeverCharge, getComboTierInfo, registerComboAction } from '../src/sim/combo.ts';
 import { placeFinishedDish, purgeTableFromKitchen } from '../src/sim/kitchen.ts';
-import { computeWalkPath } from '../src/sim/pathing.ts';
+import { computePathLength, computeWalkPath, pickBestStandPoint } from '../src/sim/pathing.ts';
 import { createSeededRng, rand, setCosmeticRng, setRng } from '../src/sim/rng.ts';
 import { computeCheckPayout } from '../src/sim/scoring.ts';
 import {
@@ -195,8 +195,8 @@ describe('Hold-to-Clean, Spills, Slip Hazard & Anchor Clearance', () => {
     // One free hand allows hold-to-clean
     state.waitress.hands = [];
     expect(handleTableTap(state, tbl)).toBe(true);
-    state.waitress.x = tbl.stand.x;
-    state.waitress.y = tbl.stand.y;
+    state.waitress.x = state.waitress.currentAction!.x;
+    state.waitress.y = state.waitress.currentAction!.y;
     setActiveHoldTarget(state, { kind: 'table_dirty', targetId: tbl.id });
     for (let i = 0; i < 20; i++) updateSimulation(state, 0.05); // 1.0s held
     expect(state.waitress.cleaning?.active).toBe(true);
@@ -243,8 +243,8 @@ describe('Hold-to-Clean, Spills, Slip Hazard & Anchor Clearance', () => {
 
     state.waitress.hands = [];
     expect(handleTableTap(state, t1)).toBe(true);
-    state.waitress.x = t1.stand.x;
-    state.waitress.y = t1.stand.y;
+    state.waitress.x = state.waitress.currentAction!.x;
+    state.waitress.y = state.waitress.currentAction!.y;
     setActiveHoldTarget(state, { kind: 'table_spill', targetId: t1.id });
     updateSimulation(state, 0.05); // arrives and begins actively scrubbing
     expect(state.waitress.cleaning?.active).toBe(true);
@@ -317,8 +317,8 @@ describe('Hold-to-Clean, Spills, Slip Hazard & Anchor Clearance', () => {
     state.waitress.slipTimer = 0;
     state.waitress.currentAction = null;
     expect(handleFloorSpillTap(state, sp.id)).toBe(true);
-    state.waitress.x = sp.stand.x;
-    state.waitress.y = sp.stand.y;
+    state.waitress.x = state.waitress.currentAction!.x;
+    state.waitress.y = state.waitress.currentAction!.y;
     setActiveHoldTarget(state, { kind: 'floor_spill', targetId: sp.id });
     for (let i = 0; i < 60 && state.floorSpills.length > 0; i++) updateSimulation(state, 0.05);
     expect(state.floorSpills).toHaveLength(0);
@@ -346,8 +346,8 @@ describe('Multi-Guest Order Dialog & 3-Star Unlock Gate', () => {
     tSolo.state = 'ready_order';
     tSolo.group = makeGuest(1, 1, tSolo.color);
     handleTableTap(state, tSolo);
-    state.waitress.x = tSolo.stand.x;
-    state.waitress.y = tSolo.stand.y;
+    state.waitress.x = state.waitress.currentAction!.x;
+    state.waitress.y = state.waitress.currentAction!.y;
     for (let i = 0; i < 16; i++) updateSimulation(state, 0.05);
     expect(state.orderDialog).toBeNull();
     expect(tSolo.state).toBe('waiting_food');
@@ -358,8 +358,8 @@ describe('Multi-Guest Order Dialog & 3-Star Unlock Gate', () => {
     tFour.group = makeGuest(2, 4, tFour.color);
     tFour.hearts = 3.5;
     handleTableTap(state, tFour);
-    state.waitress.x = tFour.stand.x;
-    state.waitress.y = tFour.stand.y;
+    state.waitress.x = state.waitress.currentAction!.x;
+    state.waitress.y = state.waitress.currentAction!.y;
     updateSimulation(state, 0.05);
     expect(state.orderDialog).not.toBeNull();
     expect(state.orderDialog!.seats).toHaveLength(4);
@@ -378,8 +378,8 @@ describe('Multi-Guest Order Dialog & 3-Star Unlock Gate', () => {
     expect(tFour.orderedSeatIndices).toEqual([0, 2]);
 
     handleTableTap(state, tFour);
-    state.waitress.x = tFour.stand.x;
-    state.waitress.y = tFour.stand.y;
+    state.waitress.x = state.waitress.currentAction!.x;
+    state.waitress.y = state.waitress.currentAction!.y;
     updateSimulation(state, 0.05);
     expect(state.orderDialog!.seats[0].tapped).toBe(true);
     expect(state.orderDialog!.seats[2].tapped).toBe(true);
@@ -406,8 +406,8 @@ describe('Multi-Guest Order Dialog & 3-Star Unlock Gate', () => {
     tbl.group = makeGuest(9, 4, tbl.color);
     tbl.reorderSeatIndices = [1, 3];
     handleTableTap(state, tbl);
-    state.waitress.x = tbl.stand.x;
-    state.waitress.y = tbl.stand.y;
+    state.waitress.x = state.waitress.currentAction!.x;
+    state.waitress.y = state.waitress.currentAction!.y;
     updateSimulation(state, 0.05);
     expect(state.orderDialog!.isReorder).toBe(true);
     expect(state.orderDialog!.seats.filter((s) => s.required).map((s) => s.seatIdx)).toEqual([1, 3]);
@@ -473,7 +473,7 @@ describe('Arcade Systems, Build A & Build B Regression Suite', () => {
     expect(state.tablesidePerfects).toBe(1);
     expect(tbl.flairTipMult).toBe(1.6);
     expect(tbl.hearts).toBe(5);
-    expect(state.score).toBe(RULES.score.tablesidePerfect);
+    expect(state.score).toBe(Math.round(RULES.score.tablesidePerfect * CHARACTER_MAP.wai.stats.scoreMult));
   });
 
   it('triggers live star_pop when Chef\'s Touch crosses 1★ threshold and drops starsReached on walkout', () => {
@@ -620,10 +620,10 @@ describe('Arcade Systems, Build A & Build B Regression Suite', () => {
     expect(tapTableAccent(s3)).toBe(true);
     expect(s3.score).toBe(RULES.score.accentPairPerfect);
 
-    // Iris Charm & Wai Care
+    // Iris Charm & Wai Care (swapped to Fever Time / Peak Hour)
     const iris = createGameState(5, 'iris', 1280);
     const ti = iris.tables[0]; ti.group = makeGuest(1, 2, ti.color); ti.billAmount = 200; ti.hearts = 5;
-    const baseI = computeCheckPayout(iris, ti); iris.specialTimer = 5;
+    const baseI = computeCheckPayout(iris, ti); iris.feverTimer = 5;
     expect(computeCheckPayout(iris, ti).totalTip).toBeGreaterThan(baseI.totalTip);
 
     const wai = createGameState(5, 'wai', 1280);
@@ -632,10 +632,11 @@ describe('Arcade Systems, Build A & Build B Regression Suite', () => {
     wai.walkouts = 1;
     expect(computeCheckPayout(wai, tw).waiCareBonus).toBe(Math.round(200 * RULES.waiCareBonusRateNormal));
 
-    // Wai rescue
-    wai.phase = 'playing'; wai.specialCharge = 100; tw.hearts = 1.5;
-    expect(triggerSuper(wai)).toBe(true);
+    // Wai rescue via Fever Time
+    wai.phase = 'playing'; tw.hearts = 1.5;
+    addFeverCharge(wai, 100);
     expect(wai.shiftMetrics.waiRescues).toBe(1);
+    expect(tw.hearts).toBe(5);
 
     // Additive sheet resolution
     clearAdditiveSheets();
@@ -649,4 +650,210 @@ describe('Arcade Systems, Build A & Build B Regression Suite', () => {
     clearAdditiveSheets();
   });
 });
+
+describe('Build B.6 Patch Suite', () => {
+  it('fixes Clean First sticky selection bug when tapping or dragging onto a dirty table', () => {
+    const state = createGameState(1, 'hanna', 1280);
+    state.phase = 'playing';
+    spawnGroup(state);
+    const q = state.queue[0];
+    const dirtyTbl = state.tables[0];
+    dirtyTbl.state = 'dirty';
+
+    // Select queue guest then tap dirty table -> clears selectedQueueId & starts bus_table immediately
+    state.selectedQueueId = q.id;
+    expect(handleTableTap(state, dirtyTbl)).toBe(true);
+    expect(state.selectedQueueId).toBeNull();
+    expect(state.waitress.currentAction?.type).toBe('bus_table');
+    expect(state.events.some((e) => e.type === 'soft_deny')).toBe(false);
+
+    // Drag-drop attempt onto dirty table clears selectedQueueId, next tap cleans immediately
+    state.waitress.currentAction = null;
+    state.selectedQueueId = q.id;
+    state.events = [];
+    expect(seatGroupAtTable(state, q.id, dirtyTbl.id)).toBe(false);
+    expect(state.selectedQueueId).toBeNull();
+    expect(handleTableTap(state, dirtyTbl)).toBe(true);
+    const nextAction = state.waitress.currentAction as { type?: string } | null;
+    expect(nextAction?.type).toBe('bus_table');
+  });
+
+  it('gives all 10 levels distinct layouts/colors, valid non-overlapping geometry, and >= 24px spill clearance', () => {
+    const posSignatures = new Set<string>();
+    const colorSignatures = new Set<string>();
+
+    for (const lv of LEVELS) {
+      const hasBooth = Boolean(lv.boothTableId);
+      const layout1280 = computeVenueLayout(1280, { top: 0, right: 0, bottom: 0, left: 0 }, hasBooth, lv.id);
+      const activeSet = new Set(lv.activeTables);
+      const activeTables = layout1280.tables.filter((t) => activeSet.has(t.id));
+
+      posSignatures.add(activeTables.map((t) => `${t.id}:${t.x},${t.y}`).join('|'));
+      colorSignatures.add(activeTables.map((t) => `${t.id}:${t.color}`).join('|'));
+
+      if (lv.id >= 8) {
+        const booth = activeTables.find((t) => t.seats === 6 && t.isBooth);
+        expect(booth, `L${lv.id} should include a 6-seat booth`).toBeDefined();
+        const totalW = Object.values(lv.weights).reduce((s, n) => s + (n ?? 0), 0);
+        expect((lv.weights.party ?? 0) / Math.max(1, totalW)).toBeLessThanOrEqual(0.085);
+      }
+
+      for (const width of [1152, 1280, 1560]) {
+        const layout = computeVenueLayout(width, { top: 0, right: 0, bottom: 0, left: 0 }, hasBooth, lv.id);
+        const actives = layout.tables.filter((t) => activeSet.has(t.id));
+
+        // Zero overlapping active table footprints
+        for (let i = 0; i < actives.length; i++) {
+          for (let j = i + 1; j < actives.length; j++) {
+            const a = actives[i];
+            const b = actives[j];
+            const ox = Math.abs(a.x - b.x) - (a.w / 2 + b.w / 2);
+            const oy = Math.abs(a.y - b.y) - (a.h / 2 + b.h / 2);
+            expect(Math.max(ox, oy), `L${lv.id} w=${width} T${a.id} overlaps T${b.id}`).toBeGreaterThanOrEqual(16);
+          }
+        }
+
+        // Dynamic floor spill anchors keep >= 24px clearance from every table & bounds
+        expect(layout.floorSpillAnchors.length).toBeGreaterThanOrEqual(4);
+        for (const a of layout.floorSpillAnchors) {
+          expect(a.x).toBeGreaterThan(layout.queueZone.x + layout.queueZone.w + 24);
+          expect(a.x).toBeLessThan(width - 122 - 24);
+          expect(a.y).toBeGreaterThan(layout.kitchen.y + layout.kitchen.h + 24);
+          expect(a.y).toBeLessThan(layout.floor.y + layout.floor.h - 24);
+          for (const tbl of layout.tables) {
+            const dx = Math.max(0, Math.abs(a.x - tbl.x) - tbl.w / 2);
+            const dy = Math.max(0, Math.abs(a.y - tbl.y) - tbl.h / 2);
+            expect(Math.hypot(dx, dy), `L${lv.id} w=${width} spill too close to T${tbl.id}`).toBeGreaterThanOrEqual(24);
+          }
+        }
+      }
+    }
+
+    expect(posSignatures.size).toBe(10);
+    expect(colorSignatures.size).toBe(10);
+  });
+
+  it('chooses the closest reachable table stand side and shortest visibility-graph detour', () => {
+    const state = createGameState(3, 'hanna', 1280);
+    const t1 = state.tables[0]; // 2-seat top-left (standPoints top & bottom)
+    expect(t1.standPoints.length).toBeGreaterThanOrEqual(2);
+
+    const fromAbove = { x: state.layout.kitchen.windows[0].stand.x, y: state.layout.kitchen.windows[0].stand.y };
+    const picked = pickBestStandPoint(state.layout, state.tables, fromAbove, t1.standPoints, new Set([t1.id]));
+    const farStand = t1.standPoints.reduce((worst, pt) => (pt.y > worst.y ? pt : worst), t1.standPoints[0]);
+    const farLen = computePathLength(fromAbove, computeWalkPath(state.layout, state.tables, fromAbove, farStand, new Set([t1.id])));
+
+    expect(picked.point.y).toBeLessThan(t1.y);
+    expect(picked.length).toBeLessThan(farLen);
+
+    // Obstacle detour never cuts through a blocking table rect
+    const block = state.tables[1];
+    const start = { x: block.x - 10, y: state.layout.kitchen.y + state.layout.kitchen.h + 26 };
+    const goal = { x: block.x + 10, y: state.layout.floor.y + state.layout.floor.h - 24 };
+    const path = computeWalkPath(state.layout, state.tables, start, goal);
+    expect(path.length).toBeGreaterThanOrEqual(2);
+    const len = computePathLength(start, path);
+    const wideManualDetour = Math.abs(start.x - (state.layout.queueZone.x + state.layout.queueZone.w + 26)) + Math.abs(goal.y - start.y) + Math.abs(goal.x - (state.layout.queueZone.x + state.layout.queueZone.w + 26));
+    expect(len).toBeLessThan(wideManualDetour);
+  });
+
+  it('enforces 100/90/85% speeds, universal 10s RUSH cooldown, Wai scoreMult, and swapped Fever/Peak bonuses', () => {
+    const hannaCfg = CHARACTER_MAP.hanna;
+    const irisCfg = CHARACTER_MAP.iris;
+    const waiCfg = CHARACTER_MAP.wai;
+    expect(irisCfg.stats.speed / hannaCfg.stats.speed).toBeCloseTo(0.9, 5);
+    expect(waiCfg.stats.speed / hannaCfg.stats.speed).toBeCloseTo(0.85, 5);
+    expect(RULES.feverSpeedMult).toBe(1.0);
+    expect(waiCfg.stats.scoreMult).toBeGreaterThan(hannaCfg.stats.scoreMult);
+
+    // Universal 10s RUSH + cooldown recharge (same for all 3 staff)
+    for (const cid of ['hanna', 'iris', 'wai'] as const) {
+      const s = createGameState(1, cid, 1280);
+      s.phase = 'playing';
+      s.specialCharge = 100;
+      expect(triggerSuper(s)).toBe(true);
+      expect(s.specialTimer).toBe(RULES.rushDuration);
+      expect(s.specialCharge).toBe(0);
+      updateSimulation(s, 0.05); // consumes triggerSuper hitStopTimer (0.035s)
+      for (let i = 0; i < 200; i++) updateSimulation(s, 0.05);
+      expect(s.specialTimer).toBe(0);
+      for (let i = 0; i < 445; i++) updateSimulation(s, 0.05);
+      expect(s.specialCharge).toBe(100);
+    }
+
+    // Fever does NOT change movement speed
+    const spdTest = createGameState(1, 'hanna', 1280);
+    spdTest.phase = 'playing';
+    spdTest.tables[0].state = 'ready_order';
+    spdTest.tables[0].group = makeGuest(1, 2, spdTest.tables[0].color);
+    spdTest.waitress.x = spdTest.layout.kitchen.windows[1].stand.x;
+    spdTest.waitress.y = spdTest.layout.kitchen.windows[1].stand.y;
+    spdTest.waitress.currentAction = { uid: 1, type: 'take_order', targetId: 99, x: spdTest.waitress.x + 500, y: spdTest.waitress.y };
+    const x0 = spdTest.waitress.x;
+    updateSimulation(spdTest, 0.1);
+    const dBase = spdTest.waitress.x - x0;
+    spdTest.feverTimer = 5;
+    const x1 = spdTest.waitress.x;
+    updateSimulation(spdTest, 0.1);
+    const dFever = spdTest.waitress.x - x1;
+    expect(dFever).toBeCloseTo(dBase, 3);
+
+    // Hanna cleans 2x faster during Fever AND Peak Hour
+    const measureClean = (fever: number, peak: number) => {
+      const hs = createGameState(1, 'hanna', 1280);
+      hs.phase = 'playing';
+      hs.feverTimer = fever;
+      hs.peakHourTimer = peak;
+      const tbl = hs.tables[0];
+      tbl.state = 'dirty';
+      handleTableTap(hs, tbl);
+      hs.waitress.x = hs.waitress.currentAction!.x;
+      hs.waitress.y = hs.waitress.currentAction!.y;
+      setActiveHoldTarget(hs, { kind: 'table_dirty', targetId: tbl.id });
+      updateSimulation(hs, 0.05); // start cleaning
+      tbl.cleanProgress = 0;
+      updateSimulation(hs, 0.25);
+      return tbl.cleanProgress;
+    };
+    const pNorm = measureClean(0, 0);
+    const pFever = measureClean(5, 0);
+    const pPeak = measureClean(0, 5);
+    expect(pFever / pNorm).toBeCloseTo(2.0, 2);
+    expect(pPeak / pNorm).toBeCloseTo(2.0, 2);
+
+    // Iris doubles tips during Peak Hour too (+2 hearts on Fever trigger)
+    const iris = createGameState(3, 'iris', 1280);
+    iris.phase = 'playing';
+    const ti = iris.tables[0];
+    ti.group = makeGuest(1, 2, ti.color);
+    ti.hearts = 2.0;
+    ti.billAmount = 200;
+    const normalTip = computeCheckPayout(iris, ti).totalTip;
+    iris.peakHourTimer = 5;
+    expect(computeCheckPayout(iris, ti).totalTip).toBeGreaterThan(normalTip);
+    iris.peakHourTimer = 0;
+    addFeverCharge(iris, 100);
+    expect(ti.hearts).toBe(4.0);
+    expect(iris.shiftMetrics.irisCharmActivations).toBe(1);
+
+    // Wai freezes patience hearts during Peak Hour
+    const wai = createGameState(3, 'wai', 1280);
+    wai.phase = 'playing';
+    const tw = wai.tables[0];
+    tw.state = 'ready_order';
+    tw.group = makeGuest(2, 2, tw.color);
+    tw.hearts = 3.0;
+    wai.peakHourTimer = 5;
+    updateSimulation(wai, 0.5);
+    expect(tw.hearts).toBe(3.0);
+
+    // Wai earns higher positive score than Hanna on identical base award
+    const hScore = createGameState(1, 'hanna', 1280);
+    const wScore = createGameState(1, 'wai', 1280);
+    awardScore(hScore, { base: 100, x: 0, y: 0, multMode: 'flat' });
+    awardScore(wScore, { base: 100, x: 0, y: 0, multMode: 'flat' });
+    expect(wScore.score).toBeGreaterThan(hScore.score);
+  });
+});
+
 
