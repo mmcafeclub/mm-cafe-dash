@@ -1,6 +1,7 @@
 import { TABLE_COLOR_META } from '../core/config.ts';
-import type { GameState, SeenTips, TableState } from '../core/types.ts';
-import { lerp, randRange } from '../sim/rng.ts';
+import type { ActionItem, GameState, SeenTips, TableState } from '../core/types.ts';
+import { computeWalkPath } from '../sim/pathing.ts';
+import { cosmeticRange, lerp } from '../sim/rng.ts';
 import { drawCharacterFrame } from './assets.ts';
 import { drawActionBubble, drawDishIcon, drawHeldTray } from './dishes.ts';
 import { drawCachedEnvironment } from './environment.ts';
@@ -21,6 +22,15 @@ export interface HitTarget {
   queueIndex?: number;
 }
 
+export interface WaypointBadge {
+  action: ActionItem;
+  x: number;
+  y: number;
+  stepNum: number;
+  isCurrent: boolean;
+  queueIndex: number | null;
+}
+
 export interface RenderContextState {
   hoverTarget: HitTarget | null;
   draggingQueueId: number | null;
@@ -29,14 +39,76 @@ export interface RenderContextState {
   dpr: number;
   reducedShake: boolean;
   seenTips: SeenTips;
+  showTutorialGuides?: boolean;
+}
+
+/**
+ * Single source of truth for commitment badge coordinates — used by BOTH
+ * renderer (`drawActionWaypoints`) AND hit-testing (`hitTestScene`) so badges
+ * never overlap heart meters and tap targets match drawn badges pixel-for-pixel.
+ */
+export function getWaypointBadges(state: GameState): WaypointBadge[] {
+  const badges: WaypointBadge[] = [];
+  const all: Array<{ action: ActionItem; isCurrent: boolean; queueIndex: number | null }> = [];
+  if (state.waitress.currentAction) {
+    all.push({ action: state.waitress.currentAction, isCurrent: true, queueIndex: null });
+  }
+  state.waitress.actionQueue.forEach((a, i) => {
+    all.push({ action: a, isCurrent: false, queueIndex: i });
+  });
+
+  const stackCounts = new Map<string, number>();
+  all.forEach(({ action, isCurrent, queueIndex }, idx) => {
+    let bx = action.x;
+    let by = action.y - 4;
+    let key = `${action.type}:${action.targetId}`;
+
+    if (action.type === 'pickup_food' && typeof action.targetId === 'number') {
+      const lw = state.layout.kitchen.windows[action.targetId];
+      if (lw) {
+        bx = lw.x - lw.w / 2 + 20;
+        by = lw.y + lw.h / 2 - 4;
+        key = `win:${action.targetId}`;
+      }
+    } else if (action.type === 'drop_dishes') {
+      const dd = state.layout.dishDrop;
+      bx = dd.x + dd.w / 2;
+      by = dd.y + dd.h - 4;
+      key = 'drop';
+    } else if (typeof action.targetId === 'number') {
+      const tbl = state.tables.find((t) => t.id === action.targetId);
+      if (tbl) {
+        bx = tbl.x + tbl.w / 2 - 6;
+        by = tbl.y + tbl.h / 2 + 8;
+        key = `tbl:${tbl.id}`;
+      }
+    }
+
+    const offsetIdx = stackCounts.get(key) ?? 0;
+    stackCounts.set(key, offsetIdx + 1);
+    bx -= offsetIdx * 34;
+
+    badges.push({
+      action,
+      x: bx,
+      y: by,
+      stepNum: idx + 1,
+      isCurrent,
+      queueIndex,
+    });
+  });
+
+  return badges;
 }
 
 export function hitTestScene(state: GameState, x: number, y: number): HitTarget | null {
-  // 1. Check queued action waypoints first (allows tapping a waypoint to cancel it)
-  for (let i = 0; i < state.waitress.actionQueue.length; i++) {
-    const a = state.waitress.actionQueue[i];
-    if (Math.hypot(x - a.x, y - (a.y - 4)) <= 18) {
-      return { type: 'waypoint', id: i, queueIndex: i };
+  // 1. Check queued action commitment badges first (shared coords with renderer, generous 28px radius)
+  const badges = getWaypointBadges(state);
+  for (let i = badges.length - 1; i >= 0; i--) {
+    const b = badges[i];
+    if (b.queueIndex === null) continue;
+    if (Math.hypot(x - b.x, y - b.y) <= 28) {
+      return { type: 'waypoint', id: b.queueIndex, queueIndex: b.queueIndex };
     }
   }
 
@@ -86,16 +158,16 @@ export function renderGameScene(
   ctx.save();
   ctx.clearRect(0, 0, stageW, stageH);
 
-  // Subtle arcade screen shake (honors reduced-motion setting!)
+  // Subtle arcade screen shake (cosmetic RNG stream + reduced-motion guard)
   if (state.shakeTimer > 0 && !rc.reducedShake) {
     const mag = state.shakeMag * Math.min(1, state.shakeTimer / 0.25);
-    ctx.translate(randRange(-mag, mag), randRange(-mag, mag));
+    ctx.translate(cosmeticRange(-mag, mag), cosmeticRange(-mag, mag));
   }
 
-  // 1. Offscreen-cached bistro shell (zero redundant static draw work!)
+  // 1. Offscreen-cached bistro shell
   drawCachedEnvironment(ctx, state.layout, rc.dpr);
 
-  // 2. Fever Time warm crimson/gold ambient aura
+  // 2. Fever Time / Peak Hour ambient border
   if (state.feverTimer > 0) {
     drawFeverOverlay(ctx, stageW, stageH, rc.uiClock);
   } else if (state.peakHourTimer > 0) {
@@ -105,12 +177,14 @@ export function renderGameScene(
     ctx.strokeRect(5, 5, stageW - 10, stageH - 10);
   }
 
-  // 3. Kitchen Pass (2 Windows + Cooking Ticket Rail) & Dish Return
+  // 3. Kitchen Pass & Dish Return stations
   drawKitchenPass(ctx, state, rc);
   drawDishDrop(ctx, state, rc);
-  drawActionWaypoints(ctx, state);
 
-  // 4. Depth-sorted tables & waitress
+  // 4. Immediate tap selection ripples underneath actors
+  drawTapRipples(ctx, state);
+
+  // 5. Depth-sorted physical floor (tables WITHOUT bubbles/hearts + waitress + walking guests)
   const drawables: Array<{ y: number; draw: () => void }> = [];
   for (const t of state.tables) {
     drawables.push({ y: t.y, draw: () => drawTable(ctx, state, t, rc) });
@@ -119,20 +193,26 @@ export function renderGameScene(
   drawables.sort((a, b) => a.y - b.y);
   drawables.forEach((d) => d.draw());
 
-  // 5. Guests walking & waiting queue
   drawWalkingGuests(ctx, state, rc);
+
+  // 6. Queue cards on left carpet
   drawQueue(ctx, state, rc);
 
-  // 6. Flying tickets & gold coin arcs
-  drawFlyingEffects(ctx, state);
+  // 7. Honest route path & numbered commitment badges ABOVE tables so they are never hidden
+  drawActionWaypoints(ctx, state, rc);
 
-  // 7. Zero-text Stage 1 first-time visual guidance
+  // 8. Flying tickets, coins, decorative particles, confetti, floating scores & skipped markers
+  drawFlyingEffects(ctx, state);
+  drawParticlesAndText(ctx, state);
+  drawSkippedMarkers(ctx, state);
+
+  // 9. Priority gameplay signals (bubbles + hearts sorted so lowest-patience urgent tables stay on top!)
+  drawTableSignals(ctx, state, rc);
+
+  // 10. Level 1 visual coaching arrows (including double pickup & double dirty return)
   drawFirstTimeGuide(ctx, state, rc);
 
-  // 8. Particles, confetti & floating stamps
-  drawParticlesAndText(ctx, state);
-
-  // 9. Walkout hit-flash vignette
+  // 11. Walkout hit-flash vignette
   if (state.hitFlashTimer > 0) {
     ctx.strokeStyle = `rgba(196, 30, 42, ${Math.min(0.65, state.hitFlashTimer * 1.7)})`;
     ctx.lineWidth = 14;
@@ -327,7 +407,7 @@ function drawDishDrop(c: CanvasRenderingContext2D, state: GameState, rc: RenderC
 }
 
 function getTableMood(tbl: TableState): 'happy' | 'neutral' | 'angry' {
-  if (tbl.state === 'eating') return 'happy';
+  if (tbl.state === 'eating' || tbl.reactionTimer > 0) return 'happy';
   if (tbl.hearts <= 1.5) return 'angry';
   if (tbl.hearts <= 3) return 'neutral';
   return 'happy';
@@ -344,7 +424,7 @@ function drawTable(c: CanvasRenderingContext2D, state: GameState, tbl: TableStat
   const canSeat = Boolean(selGroup && tbl.state === 'empty' && tbl.seats >= selGroup.size);
   const colorMatchHighlight = Boolean(canSeat && selGroup && selGroup.colorTag === tbl.color);
   const squash = tbl.squashTimer > 0 ? Math.sin(tbl.squashTimer * 24) * 0.06 : 0;
-  const heartsFrozen = (state.character.special.id === 'hospitality' && state.specialTimer > 0) || state.feverTimer > 0;
+  const reactBounce = tbl.reactionTimer > 0 ? Math.sin((tbl.reactionTimer / 0.55) * Math.PI) * -5.5 : 0;
   const hasMatchingFood =
     tbl.state === 'waiting_food' &&
     state.waitress.hands.some((h) => h.kind === 'food' && h.itemId === tbl.orderItemId);
@@ -394,7 +474,6 @@ function drawTable(c: CanvasRenderingContext2D, state: GameState, tbl: TableStat
     drawRoundedRect(c, tbl.x - tbl.w / 2 - 14, tbl.y + 46, tbl.w + 28, 30, 14);
     c.fill();
     c.stroke();
-    // Brass button tufts
     c.fillStyle = '#E3B04B';
     for (const tx of [-54, 0, 54]) {
       c.beginPath();
@@ -403,7 +482,6 @@ function drawTable(c: CanvasRenderingContext2D, state: GameState, tbl: TableStat
       c.fill();
     }
   } else {
-    // Upholstered bistro chairs
     tbl.chairs.forEach((ch) => {
       c.fillStyle = colorMeta.light;
       c.strokeStyle = colorMeta.border;
@@ -426,7 +504,7 @@ function drawTable(c: CanvasRenderingContext2D, state: GameState, tbl: TableStat
     for (let i = 0; i < tbl.group.size; i++) {
       const ch = tbl.chairs[i];
       if (!ch || ch.facing === 'back') continue;
-      const bob = tbl.state === 'eating' ? Math.sin(rc.uiClock * 10 + i) * 2.2 : 0;
+      const bob = (tbl.state === 'eating' ? Math.sin(rc.uiClock * 10 + i) * 2.2 : 0) + reactBounce;
       drawGuestAvatar(c, tbl.group.members[i], ch.x, ch.y, {
         mood: getTableMood(tbl),
         facing: ch.facing,
@@ -464,7 +542,6 @@ function drawTable(c: CanvasRenderingContext2D, state: GameState, tbl: TableStat
   c.fill();
   c.stroke();
 
-  // Color-match bistro table runner down the center (easy instant reading + motif!)
   c.fillStyle = colorMeta.fill;
   drawRoundedRect(c, -hw + 14, -hh + 4, tbl.w - 28, tbl.h - 8, 8);
   c.fill();
@@ -472,12 +549,10 @@ function drawTable(c: CanvasRenderingContext2D, state: GameState, tbl: TableStat
   c.lineWidth = 1.2;
   c.stroke();
 
-  // Crisp ivory inner napkin border
   c.fillStyle = 'rgba(251, 244, 234, 0.92)';
   drawRoundedRect(c, -hw + 22, -hh + 11, tbl.w - 44, tbl.h - 22, 6);
   c.fill();
 
-  // Color-blind motif stamp & table number badge
   c.fillStyle = colorMeta.fill;
   c.beginPath();
   c.arc(-hw + 15, -hh + 15, 11, 0, Math.PI * 2);
@@ -492,7 +567,6 @@ function drawTable(c: CanvasRenderingContext2D, state: GameState, tbl: TableStat
 
   drawColorMotif(c, tbl.color, hw - 16, hh - 16, 6.5, colorMeta.fill);
 
-  // Table center contents
   if (tbl.state === 'eating' && tbl.orderItemId) {
     drawDishIcon(c, tbl.orderItemId, 0, -3, 1.0, false);
     const ratio = 1 - Math.max(0, tbl.eatTimer) / Math.max(0.1, tbl.eatDuration);
@@ -512,7 +586,7 @@ function drawTable(c: CanvasRenderingContext2D, state: GameState, tbl: TableStat
     for (let i = 0; i < tbl.group.size; i++) {
       const ch = tbl.chairs[i];
       if (!ch || ch.facing !== 'back') continue;
-      const bob = tbl.state === 'eating' ? Math.sin(rc.uiClock * 10 + i) * 2.2 : 0;
+      const bob = (tbl.state === 'eating' ? Math.sin(rc.uiClock * 10 + i) * 2.2 : 0) + reactBounce;
       drawGuestAvatar(c, tbl.group.members[i], ch.x, ch.y, {
         mood: getTableMood(tbl),
         facing: 'back',
@@ -524,29 +598,57 @@ function drawTable(c: CanvasRenderingContext2D, state: GameState, tbl: TableStat
     }
   }
 
-  // Action bubbles & 5-heart meter
-  const bubbleY = tbl.y - (tbl.seats >= 4 ? 82 : 62);
-  if (tbl.state === 'ready_order') {
-    drawActionBubble(c, tbl.x, bubbleY, 'order', { pulse: rc.uiClock });
-    drawHeartMeter(c, tbl.x, bubbleY - 36, tbl.hearts, tbl.maxHearts, heartsFrozen, rc.uiClock);
-  } else if (tbl.state === 'ready_reorder') {
-    drawActionBubble(c, tbl.x, bubbleY, 'reorder', { pulse: rc.uiClock });
-    drawHeartMeter(c, tbl.x, bubbleY - 36, tbl.hearts, tbl.maxHearts, heartsFrozen, rc.uiClock);
-  } else if (tbl.state === 'waiting_food' && tbl.orderItemId) {
-    drawActionBubble(c, tbl.x, bubbleY, 'dish', {
-      dishId: tbl.orderItemId,
-      pulse: rc.uiClock,
-      highlight: hasMatchingFood,
-    });
-    drawHeartMeter(c, tbl.x, bubbleY - 36, tbl.hearts, tbl.maxHearts, heartsFrozen, rc.uiClock);
-  } else if (tbl.state === 'ready_check') {
-    drawActionBubble(c, tbl.x, bubbleY, 'check', { pulse: rc.uiClock });
-    drawHeartMeter(c, tbl.x, bubbleY - 36, tbl.hearts, tbl.maxHearts, heartsFrozen, rc.uiClock);
-  } else if (tbl.state === 'dirty') {
-    drawActionBubble(c, tbl.x, tbl.y - 44, 'dirty', { pulse: rc.uiClock });
-  }
-
   c.restore();
+}
+
+/**
+ * Priority gameplay signals layer drawn ABOVE confetti and floating scores.
+ * Urgent low-patience tables sort last so critical requests are never occluded.
+ */
+function drawTableSignals(c: CanvasRenderingContext2D, state: GameState, rc: RenderContextState): void {
+  const heartsFrozen = (state.character.special.id === 'hospitality' && state.specialTimer > 0) || state.feverTimer > 0;
+  const active = state.tables
+    .filter(
+      (t) =>
+        t.state === 'ready_order' ||
+        t.state === 'ready_reorder' ||
+        t.state === 'waiting_food' ||
+        t.state === 'ready_check' ||
+        t.state === 'dirty',
+    )
+    .sort((a, b) => {
+      const aUrg = a.state !== 'dirty' && a.hearts <= 2.0 ? 1 : 0;
+      const bUrg = b.state !== 'dirty' && b.hearts <= 2.0 ? 1 : 0;
+      if (aUrg !== bUrg) return aUrg - bUrg;
+      return b.hearts - a.hearts;
+    });
+
+  for (const tbl of active) {
+    const bubbleY = tbl.y - (tbl.seats >= 4 ? 82 : 62);
+    const hasMatchingFood =
+      tbl.state === 'waiting_food' &&
+      state.waitress.hands.some((h) => h.kind === 'food' && h.itemId === tbl.orderItemId);
+
+    if (tbl.state === 'ready_order') {
+      drawActionBubble(c, tbl.x, bubbleY, 'order', { pulse: rc.uiClock });
+      drawHeartMeter(c, tbl.x, bubbleY - 36, tbl.hearts, tbl.maxHearts, heartsFrozen, rc.uiClock);
+    } else if (tbl.state === 'ready_reorder') {
+      drawActionBubble(c, tbl.x, bubbleY, 'reorder', { pulse: rc.uiClock });
+      drawHeartMeter(c, tbl.x, bubbleY - 36, tbl.hearts, tbl.maxHearts, heartsFrozen, rc.uiClock);
+    } else if (tbl.state === 'waiting_food' && tbl.orderItemId) {
+      drawActionBubble(c, tbl.x, bubbleY, 'dish', {
+        dishId: tbl.orderItemId,
+        pulse: rc.uiClock,
+        highlight: hasMatchingFood,
+      });
+      drawHeartMeter(c, tbl.x, bubbleY - 36, tbl.hearts, tbl.maxHearts, heartsFrozen, rc.uiClock);
+    } else if (tbl.state === 'ready_check') {
+      drawActionBubble(c, tbl.x, bubbleY, 'check', { pulse: rc.uiClock });
+      drawHeartMeter(c, tbl.x, bubbleY - 36, tbl.hearts, tbl.maxHearts, heartsFrozen, rc.uiClock);
+    } else if (tbl.state === 'dirty') {
+      drawActionBubble(c, tbl.x, tbl.y - 44, 'dirty', { pulse: rc.uiClock });
+    }
+  }
 }
 
 function drawQueue(c: CanvasRenderingContext2D, state: GameState, rc: RenderContextState): void {
@@ -642,36 +744,107 @@ function drawWalkingGuests(c: CanvasRenderingContext2D, state: GameState, rc: Re
   }
 }
 
-function drawActionWaypoints(c: CanvasRenderingContext2D, state: GameState): void {
+function drawTapRipples(c: CanvasRenderingContext2D, state: GameState): void {
+  for (const rp of state.tapRipples) {
+    const progress = 1 - Math.max(0, rp.life / rp.maxLife);
+    const r = 10 + rp.radius * progress;
+    c.save();
+    c.globalAlpha = Math.max(0, (1 - progress) * 0.72);
+    c.strokeStyle = rp.color;
+    c.lineWidth = 4 - progress * 2.5;
+    c.beginPath();
+    c.arc(rp.x, rp.y, r, 0, Math.PI * 2);
+    c.stroke();
+    c.restore();
+  }
+}
+
+function drawSkippedMarkers(c: CanvasRenderingContext2D, state: GameState): void {
+  for (const sm of state.skippedMarkers) {
+    const alpha = Math.max(0, Math.min(1, sm.life / (sm.maxLife * 0.6)));
+    c.save();
+    c.globalAlpha = alpha;
+    c.font = '800 11px "Plus Jakarta Sans", system-ui, sans-serif';
+    const tw = c.measureText(sm.label).width;
+    const pw = Math.max(58, tw + 14);
+    c.fillStyle = '#1C1719';
+    c.strokeStyle = '#E3B04B';
+    c.lineWidth = 1.8;
+    drawRoundedRect(c, sm.x - pw / 2, sm.y - 12, pw, 22, 11);
+    c.fill();
+    c.stroke();
+    c.fillStyle = '#FBF4EA';
+    c.textAlign = 'center';
+    c.fillText(sm.label, sm.x, sm.y + 3);
+    c.restore();
+  }
+}
+
+function drawActionWaypoints(c: CanvasRenderingContext2D, state: GameState, rc: RenderContextState): void {
   const w = state.waitress;
-  const list = [];
-  if (w.currentAction) list.push({ action: w.currentAction, isCurrent: true });
-  for (const a of w.actionQueue) list.push({ action: a, isCurrent: false });
-  if (!list.length) return;
+  const badges = getWaypointBadges(state);
+  if (!badges.length) return;
 
   c.save();
-  c.strokeStyle = 'rgba(28, 23, 25, 0.3)';
-  c.lineWidth = 3;
-  c.setLineDash([7, 6]);
+  // Honest route line computed with the exact same aisle-corner pathfinder as simulation movement
+  c.strokeStyle = 'rgba(28, 23, 25, 0.34)';
+  c.lineWidth = 3.2;
+  c.setLineDash([8, 6]);
   c.beginPath();
-  c.moveTo(w.x, w.y - 4);
-  list.forEach(({ action }) => c.lineTo(action.x, action.y - 4));
+  let cur = { x: w.x, y: w.y };
+  c.moveTo(cur.x, cur.y - 4);
+  for (let i = 0; i < badges.length; i++) {
+    const a = badges[i].action;
+    const to = { x: a.x, y: a.y };
+    const pts =
+      i === 0 && w.activePath.length > 0 && w.taskTimer <= 0
+        ? w.activePath
+        : computeWalkPath(
+            state.layout,
+            state.tables,
+            cur,
+            to,
+            typeof a.targetId === 'number' && a.type !== 'pickup_food' ? new Set([a.targetId]) : undefined,
+          );
+    for (const p of pts) {
+      c.lineTo(p.x, p.y - 4);
+      cur = p;
+    }
+  }
   c.stroke();
   c.setLineDash([]);
 
-  list.forEach(({ action, isCurrent }, idx) => {
-    c.fillStyle = isCurrent ? '#C41E2A' : '#1C1719';
-    c.strokeStyle = '#FBF4EA';
-    c.lineWidth = 2.2;
+  // Clear commitment badges drawn on top of tables (never occluded by heart meters!)
+  for (const b of badges) {
+    const isHovered = rc.hoverTarget?.type === 'waypoint' && rc.hoverTarget.queueIndex === b.queueIndex;
+    const radius = isHovered ? 17 : 14.5;
+    c.fillStyle = b.isCurrent ? '#C41E2A' : isHovered ? '#7A1F4B' : '#1C1719';
+    c.strokeStyle = isHovered ? '#F6C95B' : '#FBF4EA';
+    c.lineWidth = isHovered ? 3.2 : 2.5;
     c.beginPath();
-    c.arc(action.x, action.y - 4, 13, 0, Math.PI * 2);
+    c.arc(b.x, b.y, radius, 0, Math.PI * 2);
     c.fill();
     c.stroke();
+
     c.fillStyle = '#FFFFFF';
-    c.font = '900 12px "Plus Jakarta Sans", system-ui, sans-serif';
+    c.font = '900 13px "Plus Jakarta Sans", system-ui, sans-serif';
     c.textAlign = 'center';
-    c.fillText(`${idx + 1}`, action.x, action.y);
-  });
+    c.fillText(`${b.stepNum}`, b.x, b.y + 4.5);
+
+    if (b.queueIndex !== null) {
+      // Subtle small cancel dot on queued badges indicating tappable cancellation
+      c.fillStyle = '#E3B04B';
+      c.strokeStyle = '#1C1719';
+      c.lineWidth = 1.4;
+      c.beginPath();
+      c.arc(b.x + radius * 0.72, b.y - radius * 0.72, 6, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.fillStyle = '#1C1719';
+      c.font = '900 8px "Plus Jakarta Sans", system-ui, sans-serif';
+      c.fillText('×', b.x + radius * 0.72, b.y - radius * 0.72 + 2.8);
+    }
+  }
   c.restore();
 }
 
@@ -687,14 +860,15 @@ function drawWaitress(c: CanvasRenderingContext2D, state: GameState, rc: RenderC
   let flipX = false;
   let bob = Math.sin(w.walkPhase) * -1.4;
 
-  if (w.poseAnim && w.poseTimer > 0) {
-    animName = w.poseAnim;
-    bob = Math.sin(w.walkPhase * 1.4) * -1.5;
-  } else if (w.moving) {
+  // Walking ALWAYS takes priority over lingering poses so server never slides across the floor!
+  if (w.moving) {
     animName = w.anim;
     frameIdx = Math.floor(w.walkPhase) % 3;
     flipX = w.flipX;
     bob = Math.abs(Math.sin(w.walkPhase * Math.PI)) * -2.4;
+  } else if (w.poseAnim && w.poseTimer > 0) {
+    animName = w.poseAnim;
+    bob = Math.sin(w.walkPhase * 1.4) * -1.5;
   }
 
   c.save();
@@ -779,7 +953,15 @@ function drawFlyingEffects(c: CanvasRenderingContext2D, state: GameState): void 
 }
 
 function drawFirstTimeGuide(c: CanvasRenderingContext2D, state: GameState, rc: RenderContextState): void {
-  if (state.level.id !== 1 || state.phase !== 'playing' || state.tablesidePrompt) return;
+  if (
+    state.level.id !== 1 ||
+    state.phase !== 'playing' ||
+    state.tablesidePrompt ||
+    rc.showTutorialGuides === false ||
+    rc.seenTips.skipped
+  ) {
+    return;
+  }
   const { seenTips } = rc;
 
   if (!seenTips.seat && state.queue.length > 0) {
@@ -823,10 +1005,34 @@ function drawFirstTimeGuide(c: CanvasRenderingContext2D, state: GameState, rc: R
     }
   }
 
+  // Level 1 distinctive skill: twin pickup arrows when both pass windows are ready!
+  if (seenTips.serve && !seenTips.doublePickup) {
+    const bothReady = state.passWindows.every((w) => w.state === 'ready' && w.dish !== null);
+    if (bothReady && state.waitress.hands.length === 0) {
+      for (const lw of state.layout.kitchen.windows) {
+        drawGuideArrow(c, lw.x, lw.y - 54, rc.uiClock);
+      }
+      return;
+    }
+  }
+
   if (!seenTips.check) {
     const t = state.tables.find((tb) => tb.state === 'ready_check');
     if (t) {
       drawGuideArrow(c, t.x, t.y - 122, rc.uiClock);
+      return;
+    }
+  }
+
+  // Twin dirty arrows when double pickup succeeded and 2+ tables need clearing!
+  if (seenTips.doublePickup && !seenTips.doubleReturn) {
+    const dirtyTables = state.tables.filter((tb) => tb.state === 'dirty');
+    if (dirtyTables.length >= 2 && state.waitress.hands.length === 0) {
+      dirtyTables.slice(0, 2).forEach((tb) => drawGuideArrow(c, tb.x, tb.y - 84, rc.uiClock));
+      return;
+    }
+    if (state.waitress.hands.filter((h) => h.kind === 'dirty').length >= 2) {
+      drawGuideArrow(c, state.layout.dishDrop.x + state.layout.dishDrop.w / 2, state.layout.dishDrop.y - 12, rc.uiClock);
       return;
     }
   }

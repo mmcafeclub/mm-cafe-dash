@@ -192,6 +192,16 @@ class ArcadeAudio {
     this.tone(600, 0.045, 'triangle', 0.045, 0, 740);
   }
 
+  softDeny(): void {
+    // Gentle muted wood knock — non-alarming cue for invalid taps (full tray, wrong dish, etc.)
+    this.tone(185, 0.06, 'triangle', 0.04, 0, 145);
+  }
+
+  undo(): void {
+    this.tone(520, 0.045, 'triangle', 0.045, 0, 410);
+    this.tone(410, 0.045, 'sine', 0.03, 0.04, 340);
+  }
+
   countdown(go = false): void {
     if (go) {
       this.tone(523.25, 0.08, 'triangle', 0.09, 0);
@@ -238,6 +248,8 @@ class ArcadeAudio {
   }
 
   serve(combo = 1): void {
+    // Subtle ceramic plate-contact click at the instant food lands on the table
+    this.tone(2200, 0.025, 'triangle', 0.045, 0, 1400);
     const base = 523.25 * Math.pow(1.045, Math.min(Math.max(combo - 1, 0), 10));
     this.tone(base, 0.1, 'triangle', 0.075, 0);
     this.tone(base * 1.25, 0.12, 'triangle', 0.075, 0.05);

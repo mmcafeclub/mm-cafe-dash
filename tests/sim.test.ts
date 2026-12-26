@@ -159,3 +159,287 @@ describe('Arcade Systems: Color-Match, Combo, Fever & Tableside Finishing', () =
     expect(computeStars(lv.stars[4], lv, true)).toBe(5);
   });
 });
+
+import {
+  awardScore,
+  cancelQueuedAction,
+  launchFlyingCoins,
+  reconcileActionQueue,
+  sayLine,
+  simulateActionPlan,
+  spawnConfetti,
+  spawnParticles,
+  undoLastAction,
+} from '../src/sim/actions.ts';
+import { buildContextualCoachingTip } from '../src/sim/coaching.ts';
+import { purgeTableFromKitchen } from '../src/sim/kitchen.ts';
+import { computeWalkPath } from '../src/sim/pathing.ts';
+import { rand, setCosmeticRng } from '../src/sim/rng.ts';
+import { handleWalkout } from '../src/sim/simulation.ts';
+
+function makeGuest(id: number, colorTag: 'crimson' | 'gold' | 'sage' | 'plum' = 'crimson') {
+  return {
+    id,
+    typeKey: 'casual' as const,
+    spec: {
+      id: 'casual' as const,
+      name: 'Friends',
+      size: [1, 2] as [number, number],
+      patience: 1,
+      menu: [1, 2] as [number, number],
+      eat: [4, 5] as [number, number],
+      tip: 1,
+      reorder: 0,
+      maxReorders: 0,
+      hearts: 5,
+    },
+    size: 2,
+    members: [],
+    colorTag,
+    x: 0,
+    y: 0,
+    targetX: 0,
+    targetY: 0,
+    hearts: 4,
+    maxHearts: 5,
+    bobSeed: 0,
+    favoriteId: null,
+  };
+}
+
+describe('Build A Regression Suite — Trustworthy Service', () => {
+  it('prunes dependent delivery when either pickup is cancelled while keeping the other route intact', () => {
+    const state = createGameState(1, 'hanna', 1280);
+    state.phase = 'playing';
+    const t1 = state.tables[0];
+    const t2 = state.tables[1];
+    t1.state = 'waiting_food';
+    t1.orderItemId = 'omurice';
+    t1.group = makeGuest(1, t1.color);
+    t2.state = 'waiting_food';
+    t2.orderItemId = 'pancakes';
+    t2.group = makeGuest(2, t2.color);
+
+    placeFinishedDish(state, { id: 101, itemId: 'omurice', tableId: t1.id, isReorder: false });
+    placeFinishedDish(state, { id: 102, itemId: 'pancakes', tableId: t2.id, isReorder: false });
+
+    // Queue pickup 0 -> pickup 1 -> serve t1 -> serve t2
+    expect(handlePassWindowTap(state, 0)).toBe(true);
+    expect(handlePassWindowTap(state, 1)).toBe(true);
+    expect(handleTableTap(state, t1)).toBe(true);
+    expect(handleTableTap(state, t2)).toBe(true);
+    expect(state.waitress.actionQueue).toHaveLength(4);
+
+    // Check planned tray previews show both dishes before pickup finishes
+    const plan = simulateActionPlan(state);
+    expect(plan.plannedPickups.map((p) => p.itemId)).toEqual(['omurice', 'pancakes']);
+
+    // Cancel pickup 0 (omurice): serve t1 MUST be pruned, pickup 1 + serve t2 MUST survive!
+    expect(cancelQueuedAction(state, 0)).toBe(true);
+    expect(state.waitress.actionQueue.map((a) => `${a.type}:${a.targetId}`)).toEqual([
+      'pickup_food:1',
+      `serve_food:${t2.id}`,
+    ]);
+    expect(state.skippedMarkers.some((m) => m.label === 'SKIPPED')).toBe(true);
+  });
+
+  it('supports undoLastAction for both queued stops and in-progress walk', () => {
+    const state = createGameState(1, 'hanna', 1280);
+    state.phase = 'playing';
+    const t1 = state.tables[0];
+    t1.state = 'waiting_food';
+    t1.orderItemId = 'omurice';
+    t1.group = makeGuest(1, t1.color);
+    placeFinishedDish(state, { id: 201, itemId: 'omurice', tableId: t1.id, isReorder: false });
+
+    handlePassWindowTap(state, 0);
+    handleTableTap(state, t1);
+    expect(state.waitress.actionQueue).toHaveLength(2);
+
+    expect(undoLastAction(state)).toBe(true);
+    expect(state.waitress.actionQueue).toHaveLength(1);
+
+    // Move pickup into currentAction (still walking, taskTimer === 0)
+    state.waitress.currentAction = state.waitress.actionQueue.shift()!;
+    state.waitress.taskTimer = 0;
+    expect(undoLastAction(state)).toBe(true);
+    expect(state.waitress.currentAction).toBeNull();
+  });
+
+  it('never cancels an unrelated pickup at window index 1 when Table 1 walks out (including overflow & duplicate dishes)', () => {
+    const state = createGameState(1, 'hanna', 1280);
+    state.phase = 'playing';
+    const t1 = state.tables.find((t) => t.id === 1)!;
+    const t2 = state.tables.find((t) => t.id === 2)!;
+    const t4 = state.tables.find((t) => t.id === 4)!;
+
+    t1.state = 'waiting_food';
+    t1.orderItemId = 'omurice';
+    t1.group = makeGuest(1, t1.color);
+
+    t2.state = 'waiting_food';
+    t2.orderItemId = 'omurice'; // identical meal!
+    t2.group = makeGuest(2, t2.color);
+
+    t4.state = 'waiting_food';
+    t4.orderItemId = 'sando';
+    t4.group = makeGuest(3, t4.color);
+
+    placeFinishedDish(state, { id: 301, itemId: 'omurice', tableId: 1, isReorder: false }); // window 0
+    placeFinishedDish(state, { id: 302, itemId: 'omurice', tableId: 2, isReorder: false }); // window 1
+    placeFinishedDish(state, { id: 303, itemId: 'sando', tableId: 4, isReorder: false }); // overflow
+
+    // Active pickup is Window 1 (ticket 302 for Table 2 — window idx === 1 === Table 1's id!)
+    handlePassWindowTap(state, 1);
+    state.waitress.currentAction = state.waitress.actionQueue.shift()!;
+
+    // Table 1 walks out -> purges ticket 301, overflow 303 slides into window 0
+    purgeTableFromKitchen(state, 1);
+    t1.state = 'empty';
+    t1.group = null;
+    t1.orderItemId = null;
+    reconcileOrphanedHands(state);
+    reconcileActionQueue(state, true);
+
+    expect(state.passWindows[0].dish?.id).toBe(303);
+    expect(state.passWindows[1].dish?.id).toBe(302);
+    expect(state.waitress.currentAction?.type).toBe('pickup_food');
+    expect(state.waitress.currentAction?.dishTicketId).toBe(302);
+
+    // Also verify if a pickup bound to ticket 301 is queued, it IS pruned even though 303 slid into window 0!
+    state.waitress.actionQueue.push({
+      uid: 9999,
+      type: 'pickup_food',
+      targetId: 0,
+      dishTicketId: 301,
+      x: 400,
+      y: 200,
+    });
+    reconcileActionQueue(state, true);
+    expect(state.waitress.actionQueue).toHaveLength(0);
+  });
+
+  it('triggers live star_pop when Chef\'s Touch crosses threshold and drops starsReached on walkout deduction', () => {
+    const state = createGameState(1, 'hanna', 1280);
+    state.phase = 'playing';
+    state.score = 490;
+    state.starsReached = 0;
+    state.highestStarPopped = 0;
+
+    const tbl = state.tables[0];
+    tbl.group = makeGuest(10, tbl.color);
+    openTablesidePrompt(state, tbl, 'omurice', 'glaze');
+    for (let i = 0; i < 6; i++) tapTablesidePrompt(state);
+
+    // Flat 120 pts: 490 -> 610 (crosses Level 1 1★ target 600!)
+    expect(state.score).toBe(610);
+    expect(state.starsReached).toBe(1);
+    expect(state.events.some((e) => e.type === 'star_pop' && e.level === 1)).toBe(true);
+
+    // Deduction brings score below 600: live starsReached MUST match computeStars (0)
+    state.events = [];
+    handleWalkout(state, 300, 300); // -40 => 570
+    expect(state.score).toBe(570);
+    expect(state.starsReached).toBe(computeStars(570, state.level, true));
+    expect(state.starsReached).toBe(0);
+
+    // Re-crossing 600 does NOT replay star_pop 1 fanfare
+    awardScore(state, { base: 50, x: 300, y: 300, multMode: 'flat' });
+    expect(state.score).toBe(620);
+    expect(state.starsReached).toBe(1);
+    expect(state.events.some((e) => e.type === 'star_pop' && e.level === 1)).toBe(false);
+  });
+
+  it('uses continuous serviceElapsed clock for Double Serve across playing and closing', () => {
+    const state = createGameState(1, 'hanna', 1280);
+    state.phase = 'playing';
+    const t1 = state.tables[0];
+    const t2 = state.tables[1];
+
+    const prepServe = (tbl: typeof t1) => {
+      tbl.state = 'waiting_food';
+      tbl.orderItemId = 'omurice';
+      tbl.group = makeGuest(tbl.id, tbl.color);
+      state.waitress.hands = [{ kind: 'food', itemId: 'omurice', tableId: tbl.id }];
+      handleTableTap(state, tbl);
+      state.waitress.currentAction = state.waitress.actionQueue.shift()!;
+      state.waitress.x = state.waitress.currentAction.x;
+      state.waitress.y = state.waitress.currentAction.y;
+    };
+
+    // Serve 1 near end of playing
+    prepServe(t1);
+    state.elapsed = state.level.duration - 1;
+    state.serviceElapsed = 74;
+    updateSimulation(state, 0.05);
+    for (let i = 0; i < 12; i++) updateSimulation(state, 0.05);
+    expect(state.serveStreak).toBe(1);
+    const firstServeAt = state.lastServeTime;
+
+    // Advance into closing: 6.2s later -> Double Serve!
+    state.phase = 'closing';
+    state.closingLeft = 38;
+    state.tablesidePrompt = null;
+    state.serviceElapsed = firstServeAt + 6.2 - 0.32;
+    prepServe(t2);
+    for (let i = 0; i < 12; i++) updateSimulation(state, 0.05);
+    expect(state.serveStreak).toBe(2);
+
+    // Advance 12 seconds during closing (elapsed frozen, serviceElapsed runs) -> resets streak to 1!
+    state.phase = 'closing';
+    state.closingLeft = 24;
+    state.tablesidePrompt = null;
+    state.serviceElapsed = state.lastServeTime + 12;
+    prepServe(t1);
+    for (let i = 0; i < 12; i++) updateSimulation(state, 0.05);
+    expect(state.serveStreak).toBe(1);
+  });
+
+  it('keeps gameplay RNG stream completely isolated from cosmetic FX calls', () => {
+    setRng(createSeededRng(777));
+    const expected = [rand(), rand(), rand()];
+
+    setRng(createSeededRng(777));
+    setCosmeticRng(createSeededRng(12345));
+    const state = createGameState(1, 'hanna', 1280);
+    const first = rand();
+    sayLine(state, 'welcome');
+    spawnParticles(state, 400, 300, 20, 'sparkle', '#E3B04B');
+    spawnConfetti(state, 400, 300, 30);
+    launchFlyingCoins(state, 400, 300, 8);
+    const second = rand();
+    spawnParticles(state, 500, 300, 12, 'heart', '#C41E2A');
+    const third = rand();
+
+    expect([first, second, third]).toEqual(expected);
+  });
+
+  it('computes direct unobstructed paths and avoids cutting through tables when blocked', () => {
+    const state = createGameState(3, 'hanna', 1280);
+    const topLeft = state.layout.kitchen.windows[0].stand;
+    const t1 = state.tables.find((t) => t.id === 1)!;
+
+    // Directly along the top pass aisle -> straight line ([to])
+    const direct = computeWalkPath(
+      state.layout,
+      state.tables,
+      topLeft,
+      state.layout.kitchen.windows[1].stand,
+    );
+    expect(direct).toHaveLength(1);
+
+    // From behind top row straight across Row 1 table 2 down to bottom center -> detours cleanly (>1 point)
+    const fromBehind = { x: state.tables[1].x, y: state.layout.kitchen.y + state.layout.kitchen.h + 26 };
+    const acrossToBottom = { x: state.tables[4].x, y: state.layout.floor.y + state.layout.floor.h - 28 };
+    const routed = computeWalkPath(state.layout, state.tables, fromBehind, acrossToBottom, new Set([t1.id]));
+    expect(routed.length).toBeGreaterThanOrEqual(2);
+    expect(routed[routed.length - 1]).toEqual(acrossToBottom);
+  });
+
+  it('shows double-plate-return coaching tip only when a pair opportunity actually occurred', () => {
+    const state = createGameState(1, 'hanna', 1280);
+    expect(buildContextualCoachingTip(state)).not.toMatch(/two dirty plates/i);
+    state.shiftMetrics.singleDirtyDropsWhenPairAvailable = 1;
+    expect(buildContextualCoachingTip(state)).toMatch(/two dirty plates/i);
+  });
+});

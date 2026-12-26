@@ -48,8 +48,12 @@ import {
   handleTableTap,
   handleTraySlotTap,
   seatGroupAtTable,
+  simulateActionPlan,
   triggerSuper,
+  undoLastAction,
 } from './sim/actions.ts';
+import { buildContextualCoachingTip } from './sim/coaching.ts';
+import { getComboTierInfo } from './sim/combo.ts';
 import { updateSimulation } from './sim/simulation.ts';
 import { createGameState, relayoutGameState } from './sim/state.ts';
 import { tapTablesidePrompt } from './sim/tableside.ts';
@@ -159,12 +163,16 @@ const dom = {
   hudTimer: el('hud-timer'),
   hudComboWrap: el('hud-combo-wrap'),
   hudComboVal: el('hud-combo-val'),
+  hudComboMult: el('hud-combo-mult'),
   hudComboFill: el('hud-combo-fill'),
   hudFeverWrap: el('hud-fever-bar-wrap'),
+  hudFeverLbl: el('hud-fever-lbl'),
   hudFeverFill: el('hud-fever-fill'),
   hudHearts: el('hud-hearts'),
   btnHudMute: el<HTMLButtonElement>('btn-hud-mute'),
   btnHudPause: el<HTMLButtonElement>('btn-hud-pause'),
+  btnUndo: el<HTMLButtonElement>('btn-undo'),
+  undoCount: el('undo-count'),
   traySlots: [el<HTMLButtonElement>('tray-slot-0'), el<HTMLButtonElement>('tray-slot-1')],
   btnSuper: el<HTMLButtonElement>('btn-super'),
   superRingArc: el<SVGCircleElement>('super-ring-arc'),
@@ -180,7 +188,10 @@ const dom = {
   tsTapCount: el('ts-tap-count'),
   tsTimerFill: el('ts-timer-fill'),
 
-  // Banners & Cut-in
+  // Coaching Pill, Banners & Cut-in
+  coachPill: el('coach-pill'),
+  coachText: el('coach-text'),
+  btnCoachSkip: el<HTMLButtonElement>('btn-coach-skip'),
   preshiftPill: el('preshift-pill'),
   preshiftStage: el('preshift-stage'),
   preshiftHighlight: el('preshift-highlight'),
@@ -209,6 +220,7 @@ const dom = {
   resultsHeroImg: el<HTMLImageElement>('results-hero-img'),
   resultsRankPill: el('results-rank-pill'),
   resStars: [1, 2, 3, 4, 5].map((i) => el(`res-star-${i}`)),
+  resPins: [1, 2, 3, 4, 5].map((i) => el(`res-pin-${i}`)),
   newBestPill: el('new-best-pill'),
   resScoreNum: el('res-score-num'),
   resultsTargetFill: el('results-target-fill'),
@@ -218,6 +230,9 @@ const dom = {
   resCombo: el('res-combo'),
   resFever: el('res-fever'),
   resTouch: el('res-touch'),
+  resWalkoutsChip: el('res-walkouts-chip'),
+  resWalkouts: el('res-walkouts'),
+  resultsCoachTip: el('results-coach-tip'),
   scoreSubmitForm: el<HTMLFormElement>('score-submit-form'),
   playerNameInput: el<HTMLInputElement>('player-name-input'),
   btnSubmitScore: el<HTMLButtonElement>('btn-submit-score'),
@@ -264,6 +279,9 @@ const seenTips: SeenTips = {
   check: false,
   clear: false,
   drop: false,
+  doublePickup: false,
+  doubleReturn: false,
+  skipped: Boolean(settings.tutorialCompleted),
 };
 
 let quoteTimeout: number | null = null;
@@ -361,6 +379,7 @@ function showScreen(name: ScreenName): void {
   dom.overlayResults.classList.add('hidden');
   dom.tsOverlay.classList.add('hidden');
   dom.preshiftPill.classList.add('hidden');
+  dom.coachPill.classList.add('hidden');
   if (name === 'stages') buildStageMap();
   if (name !== 'play') sound.stopBgm();
 }
@@ -637,6 +656,8 @@ function drainEvents(): void {
   for (const ev of events) {
     switch (ev.type) {
       case 'click': sound.click(); break;
+      case 'soft_deny': sound.softDeny(); break;
+      case 'undo': sound.undo(); break;
       case 'arrival': sound.arrival(); break;
       case 'seat': sound.seat(); break;
       case 'color_match': sound.colorMatch(); break;
@@ -663,8 +684,8 @@ function drainEvents(): void {
         showCutin(gameState.character.name, `${ev.text ?? gameState.character.special.name}!`);
         break;
       case 'fever_start':
+        // Reserve full-screen character cut-in exclusively for player-triggered Specials
         sound.feverStart();
-        showCutin('M.M. CAFÉ', 'FEVER TIME! ×2');
         break;
       case 'peak_hour':
         sound.peakHour();
@@ -711,6 +732,10 @@ function updateHUD(force = false): void {
   }
   const pct = Math.min(100, (gameState.score / Math.max(1, lv.stars[4])) * 100);
   dom.hudStarFill.style.width = `${pct}%`;
+  // Keep live star pins in exact sync with starsReached (including after walkout deductions!)
+  for (let i = 0; i < 5; i++) {
+    dom.hudPins[i].classList.toggle('lit', i < gameState.starsReached);
+  }
 
   const isClosing = gameState.phase === 'closing';
   const timerStr = formatTimer(isClosing ? gameState.closingLeft : gameState.timeLeft);
@@ -721,19 +746,23 @@ function updateHUD(force = false): void {
   dom.hudTimerPill.classList.toggle('closing', isClosing);
   dom.hudTimerPill.classList.toggle('urgent', gameState.phase === 'playing' && gameState.timeLeft <= 15);
 
-  // Combo pill + bar
+  // Honest Combo Pill: CHAIN count separated from actual multiplier
   if (gameState.comboCount >= 2) {
+    const tierInfo = getComboTierInfo(gameState.comboCount);
     dom.hudComboWrap.classList.remove('hidden');
-    dom.hudComboVal.textContent = `${gameState.comboCount}×`;
+    dom.hudComboVal.textContent = `${gameState.comboCount} CHAIN`;
+    dom.hudComboMult.textContent = `×${tierInfo.mult}`;
+    dom.hudComboMult.classList.toggle('boosted', tierInfo.mult > 1);
     dom.hudComboFill.style.width = `${Math.max(0, Math.min(100, (gameState.comboTimer / gameState.comboDuration) * 100))}%`;
   } else {
     dom.hudComboWrap.classList.add('hidden');
   }
 
-  // Fever Gauge
+  // Fever Gauge (explicitly explains PTS vs TIP bonus separately)
   const feverOn = gameState.feverTimer > 0;
   dom.hudFeverChip.classList.toggle('hidden', !feverOn);
   dom.hudFeverWrap.classList.toggle('active', feverOn);
+  dom.hudFeverLbl.textContent = feverOn ? '×2 PTS · ×1.5 TIP' : 'FEVER';
   const feverPct = feverOn
     ? (gameState.feverTimer / gameState.feverDuration) * 100
     : gameState.feverCharge;
@@ -745,7 +774,7 @@ function updateHUD(force = false): void {
     feverOn,
   );
 
-  // Reputation hearts (diff-checked, zero per-frame innerHTML rebuild!)
+  // Reputation hearts (diff-checked)
   const heartsSig = String(gameState.reputation);
   if (force || heartsSig !== lastHeartsSig) {
     lastHeartsSig = heartsSig;
@@ -756,23 +785,86 @@ function updateHUD(force = false): void {
     dom.hudHearts.innerHTML = html;
   }
 
-  // Tray Orbs (diff-checked!)
-  const traySig = gameState.waitress.hands.map((h) => `${h.kind}:${h.itemId}:${h.orphaned ? 1 : 0}`).join('|');
+  // Thumb-sized Undo Last pill
+  const qLen = gameState.waitress.actionQueue.length;
+  const canUndoCurrent = Boolean(gameState.waitress.currentAction && gameState.waitress.taskTimer <= 0);
+  const undoableCount = qLen + (canUndoCurrent ? 1 : 0);
+  const isPlayPhase = gameState.phase === 'playing' || gameState.phase === 'closing';
+  dom.btnUndo.disabled = !isPlayPhase || undoableCount === 0;
+  dom.undoCount.textContent = String(undoableCount);
+  dom.undoCount.classList.toggle('hidden', undoableCount === 0);
+
+  // Tray Orbs: solid held items (+ spoken-for check) + outlined dashed planned pickups!
+  const plan = simulateActionPlan(gameState);
+  const heldSig = gameState.waitress.hands
+    .map((h, i) => `${h.kind}:${h.itemId}:${h.orphaned ? 1 : 0}:${plan.spokenForPhysicalIndices.has(i) ? 1 : 0}`)
+    .join('|');
+  const plannedSig = plan.plannedPickups
+    .slice(0, Math.max(0, 2 - gameState.waitress.hands.length))
+    .map((p) => `${p.kind}:${p.itemId}:${p.stepIndex}`)
+    .join('|');
+  const traySig = `${heldSig}||${plannedSig}`;
   if (force || traySig !== lastTraySig) {
     lastTraySig = traySig;
+    const heldCount = gameState.waitress.hands.length;
     for (let i = 0; i < 2; i++) {
       const orb = dom.traySlots[i];
+      orb.classList.remove('filled', 'dirty', 'orphaned', 'planned', 'planned-dirty');
       const item = gameState.waitress.hands[i];
-      orb.classList.remove('filled', 'dirty', 'orphaned');
-      if (!item) {
-        orb.innerHTML = '<span class="tray-empty-dot"></span>';
-      } else {
+      if (item) {
         orb.classList.add(item.kind === 'dirty' ? 'dirty' : item.orphaned ? 'orphaned' : 'filled');
-        orb.innerHTML = '<canvas width="50" height="50"></canvas>';
+        const spokenBadge = plan.spokenForPhysicalIndices.has(i)
+          ? '<span class="tray-spoken-badge" aria-hidden="true">✓</span>'
+          : '';
+        orb.innerHTML = `<canvas width="50" height="50"></canvas>${spokenBadge}`;
         const c = orb.querySelector('canvas')?.getContext('2d');
         if (c) drawDishIcon(c, item.kind === 'dirty' ? 'dirty' : item.itemId, 25, 27, 1.05, item.kind === 'food');
+      } else {
+        const planned = plan.plannedPickups[i - heldCount];
+        if (planned) {
+          orb.classList.add('planned');
+          if (planned.kind === 'dirty') orb.classList.add('planned-dirty');
+          orb.innerHTML = `<canvas width="50" height="50"></canvas><span class="tray-step-tag">+${planned.stepIndex}</span>`;
+          const c = orb.querySelector('canvas')?.getContext('2d');
+          if (c) drawDishIcon(c, planned.kind === 'dirty' ? 'dirty' : planned.itemId, 25, 27, 1.02, false);
+        } else {
+          orb.innerHTML = '<span class="tray-empty-dot"></span>';
+        }
       }
     }
+  }
+
+  // Level 1 non-blocking double-skill coaching pill
+  if (
+    lv.id === 1 &&
+    gameState.phase === 'playing' &&
+    !gameState.tablesidePrompt &&
+    !settings.tutorialCompleted &&
+    !seenTips.skipped
+  ) {
+    if (seenTips.doublePickup && seenTips.doubleReturn) {
+      settings.tutorialCompleted = true;
+      saveSettings(settings);
+      dom.coachPill.classList.add('hidden');
+    } else if (
+      seenTips.serve &&
+      !seenTips.doublePickup &&
+      gameState.passWindows.every((pw) => pw.state === 'ready' && pw.dish !== null)
+    ) {
+      dom.coachText.textContent = 'Tap both pass windows, then both tables!';
+      dom.coachPill.classList.remove('hidden');
+    } else if (
+      seenTips.doublePickup &&
+      !seenTips.doubleReturn &&
+      gameState.tables.filter((t) => t.state === 'dirty').length >= 2
+    ) {
+      dom.coachText.textContent = 'Clear both dirty tables together for ×2 Bonus!';
+      dom.coachPill.classList.remove('hidden');
+    } else {
+      dom.coachPill.classList.add('hidden');
+    }
+  } else {
+    dom.coachPill.classList.add('hidden');
   }
 
   // Super Orb
@@ -845,6 +937,7 @@ function openResults(cleared: boolean, stars: number): void {
   sound.stopBgm();
   dom.tsOverlay.classList.add('hidden');
   dom.preshiftPill.classList.add('hidden');
+  dom.coachPill.classList.add('hidden');
   updateHUD(true);
 
   const ch = gameState.character;
@@ -858,9 +951,12 @@ function openResults(cleared: boolean, stars: number): void {
     cleared,
   });
 
+  // Reserve 'M.M. PERFECTION!' strictly for clean 5-star shifts with 0 walkouts.
   dom.resultsRibbon.textContent = cleared
     ? stars === 5
-      ? 'M.M. PERFECTION!'
+      ? gameState.walkouts === 0
+        ? 'M.M. PERFECTION!'
+        : '5-STAR SHIFT!'
       : 'SHIFT COMPLETE!'
     : 'TRY AGAIN!';
   dom.resultsRibbon.classList.toggle('fail', !cleared);
@@ -868,9 +964,14 @@ function openResults(cleared: boolean, stars: number): void {
   dom.resultsRankPill.textContent = STAR_TITLES[stars] ?? STAR_TITLES[0];
   dom.resServed.textContent = String(gameState.servedGuests);
   dom.resTips.textContent = `+${gameState.tipScore.toLocaleString()}`;
-  dom.resCombo.textContent = `${gameState.maxCombo}×`;
+  dom.resCombo.textContent = String(gameState.maxCombo);
   dom.resFever.textContent = String(gameState.feverCount);
   dom.resTouch.textContent = String(gameState.tablesidePerfects);
+  dom.resWalkouts.textContent = String(gameState.walkouts);
+  dom.resWalkoutsChip.classList.toggle('warn', gameState.walkouts > 0);
+  dom.resWalkoutsChip.classList.toggle('clean', gameState.walkouts === 0 && cleared);
+  dom.resultsCoachTip.textContent = buildContextualCoachingTip(gameState);
+
   dom.newBestPill.classList.toggle('hidden', !isNewRecord || !cleared);
   dom.btnSubmitScore.disabled = false;
   dom.submitFeedback.textContent = '';
@@ -878,9 +979,24 @@ function openResults(cleared: boolean, stars: number): void {
   const nextAvailable = cleared && lv.id < LEVELS.length;
   dom.btnNextStage.classList.toggle('hidden', !nextAvailable);
 
-  const pct1 = Math.min(100, (gameState.score / Math.max(1, lv.stars[0])) * 100);
-  dom.resultsTargetFill.style.width = `${pct1}%`;
-  dom.resultsTargetLabel.textContent = `1★ TARGET: ${lv.stars[0].toLocaleString()} · 5★ LEGEND: ${lv.stars[4].toLocaleString()}`;
+  // Honest 5-milestone progress bar scaled against 5★ target
+  const maxS = Math.max(1, lv.stars[4]);
+  const pct5 = Math.min(100, (gameState.score / maxS) * 100);
+  dom.resultsTargetFill.style.width = `${pct5}%`;
+  lv.stars.forEach((thresh, i) => {
+    dom.resPins[i].style.left = `${i === 4 ? 98 : Math.round((thresh / maxS) * 100)}%`;
+    dom.resPins[i].classList.toggle('lit', i < stars);
+  });
+
+  if (stars === 0) {
+    const gap = Math.max(0, lv.stars[0] - gameState.score);
+    dom.resultsTargetLabel.textContent = `${gap.toLocaleString()} PTS TO CLEAR (1★ ${lv.stars[0].toLocaleString()})`;
+  } else if (stars < 5) {
+    const gap = Math.max(0, lv.stars[stars] - gameState.score);
+    dom.resultsTargetLabel.textContent = `${gap.toLocaleString()} PTS TO ${stars + 1}★ (${lv.stars[stars].toLocaleString()})`;
+  } else {
+    dom.resultsTargetLabel.textContent = `ALL 5 STARS EARNED! (${lv.stars[4].toLocaleString()}+)`;
+  }
 
   dom.resStars.forEach((s) => s.classList.remove('earned'));
   dom.resScoreNum.textContent = '0';
@@ -1054,11 +1170,16 @@ dom.canvas.addEventListener('pointerup', (ev) => {
     const hit = hitTestScene(gameState, pt.x, pt.y);
     if (hit?.type === 'table') {
       if (!seatGroupAtTable(gameState, droppedId, Number(hit.id), seenTips)) {
-        sound.angry();
+        sound.softDeny();
       }
     }
     drainEvents();
   }
+});
+
+dom.canvas.addEventListener('pointercancel', () => {
+  draggingQueueId = null;
+  pointerMovedEnough = false;
 });
 
 dom.canvas.addEventListener('contextmenu', (ev) => {
@@ -1172,6 +1293,21 @@ dom.btnPauseRetry.addEventListener('click', () => launchStage(selectedLevelId));
 dom.btnPauseStages.addEventListener('click', () => showScreen('stages'));
 dom.btnPauseStaff.addEventListener('click', () => showScreen('select'));
 
+dom.btnUndo.addEventListener('click', () => {
+  if (!gameState) return;
+  sound.unlock();
+  undoLastAction(gameState);
+  drainEvents();
+});
+
+dom.btnCoachSkip.addEventListener('click', () => {
+  seenTips.skipped = true;
+  settings.tutorialCompleted = true;
+  saveSettings(settings);
+  dom.coachPill.classList.add('hidden');
+  sound.click();
+});
+
 dom.btnSuper.addEventListener('click', () => {
   if (!gameState) return;
   sound.unlock();
@@ -1240,6 +1376,10 @@ window.addEventListener('keydown', (ev) => {
   } else if (ev.code === 'Escape') {
     if (!dom.overlayLb.classList.contains('hidden')) dom.overlayLb.classList.add('hidden');
     else if (activeScreen === 'play') togglePause();
+  } else if ((ev.code === 'Backspace' || ev.code === 'KeyZ') && activeScreen === 'play' && gameState) {
+    ev.preventDefault();
+    undoLastAction(gameState);
+    drainEvents();
   }
 });
 
@@ -1274,6 +1414,7 @@ function mainLoop(timestamp: number): void {
       dpr: viewport.dpr,
       reducedShake: settings.reducedShake,
       seenTips,
+      showTutorialGuides: !settings.tutorialCompleted,
     });
   }
 

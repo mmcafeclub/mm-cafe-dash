@@ -215,11 +215,14 @@
               <span id="hud-timer" class="hud-timer-val tabular">01:15</span>
             </div>
             <div id="hud-combo-wrap" class="hud-combo-wrap hidden">
-              <span id="hud-combo-val" class="hud-combo-val tabular">4×</span>
+              <div class="hud-combo-top">
+                <span id="hud-combo-val" class="hud-combo-val tabular">5 CHAIN</span>
+                <span id="hud-combo-mult" class="hud-combo-mult tabular">×1.25</span>
+              </div>
               <div class="hud-combo-bar"><div id="hud-combo-fill" class="hud-combo-fill"></div></div>
             </div>
             <div id="hud-fever-bar-wrap" class="hud-fever-bar-wrap" title="Fever Gauge">
-              <span class="fever-lbl">FEVER</span>
+              <span id="hud-fever-lbl" class="fever-lbl">FEVER</span>
               <div class="hud-fever-track"><div id="hud-fever-fill" class="hud-fever-fill"></div></div>
             </div>
           </div>
@@ -233,6 +236,11 @@
 
         <!-- Bottom-Right Mobile Thumb Control Deck -->
         <div id="thumb-deck" class="thumb-deck">
+          <button id="btn-undo" type="button" class="undo-pill-btn" disabled aria-label="Undo last queued action">
+            <span>↩ UNDO</span>
+            <span id="undo-count" class="undo-count hidden tabular">0</span>
+          </button>
+
           <div class="hud-tray-pill" aria-label="Serving Tray">
             <button id="tray-slot-0" type="button" class="tray-orb" aria-label="Tray slot 1"><span class="tray-empty-dot"></span></button>
             <button id="tray-slot-1" type="button" class="tray-orb" aria-label="Tray slot 2"><span class="tray-empty-dot"></span></button>
@@ -265,6 +273,12 @@
             <div class="ts-tap-cta">TAP! (<span id="ts-tap-count" class="tabular">0/6</span>)</div>
             <div class="ts-timer-track"><div id="ts-timer-fill" class="ts-timer-fill"></div></div>
           </div>
+        </div>
+
+        <!-- Non-blocking Level 1 Double-Skill Coaching Pill -->
+        <div id="coach-pill" class="coach-pill hidden" aria-live="polite">
+          <span id="coach-text" class="coach-text">Tap both windows, then both tables!</span>
+          <button id="btn-coach-skip" type="button" class="coach-skip-btn" aria-label="Skip coaching tip">Skip</button>
         </div>
 
         <!-- Pre-Shift New-Feature Card during Countdown -->
@@ -342,17 +356,25 @@
                 <div class="results-score-num tabular" id="res-score-num">0</div>
                 <div class="results-target-track">
                   <div id="results-target-fill" class="results-target-fill"></div>
+                  <span id="res-pin-1" class="res-pin">★</span>
+                  <span id="res-pin-2" class="res-pin">★</span>
+                  <span id="res-pin-3" class="res-pin">★</span>
+                  <span id="res-pin-4" class="res-pin">★</span>
+                  <span id="res-pin-5" class="res-pin">★</span>
                 </div>
-                <div id="results-target-label" class="results-target-label tabular">1★ TARGET: 550</div>
+                <div id="results-target-label" class="results-target-label tabular">600 PTS TO CLEAR</div>
               </div>
 
               <div class="results-mini-stats">
                 <div class="mini-stat-chip"><span class="ms-lbl">GUESTS</span><strong id="res-served">0</strong></div>
                 <div class="mini-stat-chip"><span class="ms-lbl">TIPS</span><strong id="res-tips">+0</strong></div>
-                <div class="mini-stat-chip"><span class="ms-lbl">COMBO</span><strong id="res-combo">0×</strong></div>
+                <div class="mini-stat-chip"><span class="ms-lbl">CHAIN</span><strong id="res-combo">0</strong></div>
                 <div class="mini-stat-chip"><span class="ms-lbl">FEVER</span><strong id="res-fever">0</strong></div>
                 <div class="mini-stat-chip"><span class="ms-lbl">TOUCH</span><strong id="res-touch">0</strong></div>
+                <div class="mini-stat-chip" id="res-walkouts-chip"><span class="ms-lbl">WALKOUTS</span><strong id="res-walkouts">0</strong></div>
               </div>
+
+              <div id="results-coach-tip" class="results-coach-tip"></div>
 
               <form id="score-submit-form" class="arcade-save-row">
                 <input id="player-name-input" type="text" maxlength="12" placeholder="YOUR NAME" autocomplete="nickname" class="arcade-name-input" />

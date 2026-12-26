@@ -1,8 +1,18 @@
 import { MENU, RULES, TABLE_COLOR_META } from '../core/config.ts';
-import type { ActionItem, GameState, HandItem, SeenTips, TableState } from '../core/types.ts';
+import type {
+  ActionItem,
+  DishId,
+  GameState,
+  HandItem,
+  PlannedTraySlot,
+  SeenTips,
+  TableState,
+} from '../core/types.ts';
 import { addFeverCharge, getScoreMultiplier, registerComboAction } from './combo.ts';
 import { fillPassWindows } from './kitchen.ts';
-import { randChoice, randRange } from './rng.ts';
+import { cosmeticChoice, cosmeticRange, randChoice, randRange } from './rng.ts';
+import { computeStars } from './scoring.ts';
+import { nextUid } from './state.ts';
 import { openTablesidePrompt } from './tableside.ts';
 
 const CONFETTI_COLORS = ['#C41E2A', '#E3B04B', '#EA7484', '#4F8A6E', '#7A1F4B', '#FBF4EA'] as const;
@@ -10,7 +20,7 @@ const CONFETTI_COLORS = ['#C41E2A', '#E3B04B', '#EA7484', '#4F8A6E', '#7A1F4B', 
 export function sayLine(state: GameState, cat: keyof GameState['character']['lines'], duration = 1.3): void {
   const list = state.character.lines[cat];
   if (!list || !list.length) return;
-  state.waitress.speech = { text: randChoice(list), timer: duration };
+  state.waitress.speech = { text: cosmeticChoice(list), timer: duration };
 }
 
 export function holdPose(state: GameState, animName: string, duration = 0.48): void {
@@ -18,8 +28,37 @@ export function holdPose(state: GameState, animName: string, duration = 0.48): v
   state.waitress.poseTimer = duration;
 }
 
-export function addFloat(state: GameState, x: number, y: number, text: string, color = '#1C1719', size = 18, isStamp = false): void {
+export function addFloat(
+  state: GameState,
+  x: number,
+  y: number,
+  text: string,
+  color = '#1C1719',
+  size = 18,
+  isStamp = false,
+): void {
   state.floatingTexts.push({ x, y, text, color, size, life: 1.05, maxLife: 1.05, vy: -42, isStamp });
+}
+
+export function addTapRipple(
+  state: GameState,
+  x: number,
+  y: number,
+  color = '#E3B04B',
+  radius = 44,
+): void {
+  if (state.tapRipples.length > 24) state.tapRipples.shift();
+  state.tapRipples.push({ x, y, color, life: 0.34, maxLife: 0.34, radius });
+}
+
+export function addSkippedMarker(state: GameState, x: number, y: number, label = 'SKIPPED'): void {
+  if (state.skippedMarkers.length > 16) state.skippedMarkers.shift();
+  state.skippedMarkers.push({ x, y: y - 10, label, life: 0.95, maxLife: 0.95 });
+}
+
+function softDeny(state: GameState, x: number, y: number, reason: string): void {
+  state.events.push({ type: 'soft_deny', text: reason, x, y });
+  addFloat(state, x, y, reason, '#7A6F68', 14);
 }
 
 export function spawnParticles(
@@ -33,17 +72,18 @@ export function spawnParticles(
   const cap = 300;
   for (let i = 0; i < count; i++) {
     if (state.particles.length >= cap) break;
-    const a = randRange(0, Math.PI * 2);
-    const spd = kind === 'dust' ? randRange(12, 30) : kind === 'steam' ? randRange(6, 16) : randRange(42, 125);
+    const a = cosmeticRange(0, Math.PI * 2);
+    const spd =
+      kind === 'dust' ? cosmeticRange(12, 30) : kind === 'steam' ? cosmeticRange(6, 16) : cosmeticRange(42, 125);
     state.particles.push({
       x,
       y,
       vx: Math.cos(a) * spd,
-      vy: kind === 'steam' ? -randRange(24, 48) : Math.sin(a) * spd - (kind === 'heart' ? 32 : 14),
-      size: kind === 'heart' ? randRange(6, 9) : kind === 'steam' ? randRange(5, 9) : randRange(4.5, 8),
+      vy: kind === 'steam' ? -cosmeticRange(24, 48) : Math.sin(a) * spd - (kind === 'heart' ? 32 : 14),
+      size: kind === 'heart' ? cosmeticRange(6, 9) : kind === 'steam' ? cosmeticRange(5, 9) : cosmeticRange(4.5, 8),
       color,
       kind,
-      life: randRange(0.42, 0.85),
+      life: cosmeticRange(0.42, 0.85),
       maxLife: 0.85,
     });
   }
@@ -52,19 +92,19 @@ export function spawnParticles(
 export function spawnConfetti(state: GameState, cx: number, cy: number, count = 26): void {
   for (let i = 0; i < count; i++) {
     if (state.confetti.length >= 220) break;
-    const a = randRange(-Math.PI * 0.92, -Math.PI * 0.08);
-    const spd = randRange(120, 310);
+    const a = cosmeticRange(-Math.PI * 0.92, -Math.PI * 0.08);
+    const spd = cosmeticRange(120, 310);
     state.confetti.push({
-      x: cx + randRange(-22, 22),
+      x: cx + cosmeticRange(-22, 22),
       y: cy,
       vx: Math.cos(a) * spd,
       vy: Math.sin(a) * spd,
-      rot: randRange(0, Math.PI * 2),
-      vrot: randRange(-9, 9),
-      w: randRange(7, 12),
-      h: randRange(4, 7),
-      color: randChoice(CONFETTI_COLORS),
-      life: randRange(0.9, 1.5),
+      rot: cosmeticRange(0, Math.PI * 2),
+      vrot: cosmeticRange(-9, 9),
+      w: cosmeticRange(7, 12),
+      h: cosmeticRange(4, 7),
+      color: cosmeticChoice(CONFETTI_COLORS),
+      life: cosmeticRange(0.9, 1.5),
     });
   }
 }
@@ -72,8 +112,8 @@ export function spawnConfetti(state: GameState, cx: number, cy: number, count = 
 export function launchFlyingCoins(state: GameState, x: number, y: number, count = 5): void {
   for (let i = 0; i < count; i++) {
     state.flyingCoins.push({
-      sx: x + randRange(-18, 18),
-      sy: y + randRange(-12, 12),
+      sx: x + cosmeticRange(-18, 18),
+      sy: y + cosmeticRange(-12, 12),
       tx: 162,
       ty: 34,
       t: -i * 0.055,
@@ -87,6 +127,83 @@ export function addSpecialCharge(state: GameState, kind: keyof typeof RULES.spec
   state.specialCharge = Math.min(100, state.specialCharge + RULES.specialCharge[kind]);
 }
 
+/**
+ * Keeps live star rating in sync with `state.score` and `computeStars`
+ * (including deductions), while firing each star-pop fanfare at most once.
+ */
+export function syncLiveStars(state: GameState): void {
+  const thresholds = state.level.stars;
+  const liveStars = computeStars(state.score, state.level, state.reputation > 0);
+  state.starsReached = liveStars;
+
+  if (liveStars > state.highestStarPopped) {
+    for (let s = state.highestStarPopped; s < liveStars; s++) {
+      const pinX = 95 + (thresholds[s] / Math.max(1, thresholds[4])) * 230;
+      spawnConfetti(state, pinX, 56, 20 + s * 4);
+      state.events.push({ type: 'star_pop', level: s + 1 });
+      if (s >= 2) {
+        state.shakeTimer = Math.max(state.shakeTimer, 0.22);
+        state.shakeMag = Math.max(state.shakeMag, 5);
+      }
+    }
+    state.highestStarPopped = liveStars;
+  }
+}
+
+export interface AwardScoreOptions {
+  base: number;
+  tip?: number;
+  x: number;
+  y: number;
+  prefix?: string;
+  multMode?: 'combo_and_fever' | 'flat';
+  customLabel?: string;
+  color?: string;
+  size?: number;
+  isStamp?: boolean;
+  life?: number;
+  vy?: number;
+}
+
+/**
+ * Single authoritative score & live star-milestone path used by every reward
+ * (service, bonuses, walkout deductions, and Chef's Touch).
+ */
+export function awardScore(state: GameState, opts: AwardScoreOptions): number {
+  const tipRaw = opts.tip ?? 0;
+  const multMode = opts.multMode ?? (opts.base > 0 ? 'combo_and_fever' : 'flat');
+  const applyMult = multMode === 'combo_and_fever';
+  const mult = applyMult && opts.base > 0 ? getScoreMultiplier(state) : 1.0;
+  const b = Math.round(opts.base * mult);
+  const t = Math.round(tipRaw * (applyMult && state.feverTimer > 0 ? 1.5 : 1.0));
+  state.tipScore += Math.max(0, t);
+  state.score = Math.max(0, state.score + b + t);
+
+  const total = b + t;
+  const label =
+    opts.customLabel ??
+    (opts.prefix
+      ? `${opts.prefix} ${total >= 0 ? '+' : ''}${total}`
+      : `${total >= 0 ? '+' : ''}${total}`);
+  const color = opts.color ?? (total < 0 ? '#C41E2A' : t > 25 ? '#B87A14' : '#3C7A5C');
+  const size = opts.size ?? (total >= 140 ? 22 : 17);
+  const life = opts.life ?? 1.05;
+  state.floatingTexts.push({
+    x: opts.x,
+    y: opts.y,
+    text: label,
+    color,
+    size,
+    life,
+    maxLife: life,
+    vy: opts.vy ?? -42,
+    isStamp: opts.isStamp,
+  });
+
+  syncLiveStars(state);
+  return total;
+}
+
 export function grantPoints(
   state: GameState,
   base: number,
@@ -96,31 +213,14 @@ export function grantPoints(
   prefix = '',
   applyMult = true,
 ): void {
-  const mult = applyMult && base > 0 ? getScoreMultiplier(state) : 1.0;
-  const b = Math.round(base * mult);
-  const t = Math.round(tip * (applyMult && state.feverTimer > 0 ? 1.5 : 1.0));
-  state.tipScore += Math.max(0, t);
-  state.score = Math.max(0, state.score + b + t);
-
-  const total = b + t;
-  const label = prefix ? `${prefix} ${total >= 0 ? '+' : ''}${total}` : `${total >= 0 ? '+' : ''}${total}`;
-  const color = total < 0 ? '#C41E2A' : t > 25 ? '#B87A14' : '#3C7A5C';
-  addFloat(state, x, y, label, color, total >= 140 ? 22 : 17);
-
-  // Check 1★..5★ milestones live!
-  const thresholds = state.level.stars;
-  for (let s = state.starsReached; s < 5; s++) {
-    if (state.score >= thresholds[s]) {
-      state.starsReached = s + 1;
-      const pinX = 95 + (thresholds[s] / Math.max(1, thresholds[4])) * 230;
-      spawnConfetti(state, pinX, 56, 20 + s * 4);
-      state.events.push({ type: 'star_pop', level: s + 1 });
-      if (s >= 2) {
-        state.shakeTimer = Math.max(state.shakeTimer, 0.22);
-        state.shakeMag = Math.max(state.shakeMag, 5);
-      }
-    }
-  }
+  awardScore(state, {
+    base,
+    tip,
+    x,
+    y,
+    prefix,
+    multMode: applyMult && base > 0 ? 'combo_and_fever' : 'flat',
+  });
 }
 
 export function restoreHearts(tbl: TableState, amt: number): void {
@@ -139,41 +239,207 @@ export function shiftQueueTargets(state: GameState): void {
   });
 }
 
+interface SimHandEntry extends HandItem {
+  physicalIdx?: number;
+}
+
+export interface ActionPlanResult {
+  projectedHands: HandItem[];
+  plannedPickups: PlannedTraySlot[];
+  spokenForPhysicalIndices: Set<number>;
+}
+
 /**
- * Simulates waitress hands forward through `currentAction` + `actionQueue`.
- * Enables seamless rapid touch chaining (e.g., Pass Window -> Table -> Dirty Table -> Dish Return).
+ * Validates one action step against the running simulated hand & claimed-target state.
+ * Mutates `simHands` and claim sets only when valid.
  */
-export function projectHands(state: GameState): HandItem[] {
-  const simHands: HandItem[] = state.waitress.hands.map((h) => ({ ...h }));
+function stepActionValidation(
+  state: GameState,
+  act: ActionItem,
+  simHands: SimHandEntry[],
+  claims: {
+    takeOrder: Set<number>;
+    serve: Set<number>;
+    check: Set<number>;
+    bus: Set<number>;
+    pickupTickets: Set<number>;
+    pickupWindows: Set<number>;
+  },
+  onPlannedPickup?: (item: { kind: 'food' | 'dirty'; itemId: DishId | 'dirty'; tableId: number }) => void,
+  onPhysicalConsumed?: (physicalIdx: number) => void,
+): boolean {
+  if (act.type === 'take_order' && typeof act.targetId === 'number') {
+    const tbl = state.tables.find((t) => t.id === act.targetId);
+    if (!tbl || (tbl.state !== 'ready_order' && tbl.state !== 'ready_reorder') || claims.takeOrder.has(tbl.id)) {
+      return false;
+    }
+    claims.takeOrder.add(tbl.id);
+    return true;
+  }
+
+  if (act.type === 'pickup_food' && typeof act.targetId === 'number') {
+    const win = state.passWindows[act.targetId];
+    if (!win || win.state !== 'ready' || !win.dish) return false;
+    // Bind pickup strictly to the dish ticket ID so overflow slides or walkouts never hijack it.
+    if (act.dishTicketId !== undefined && win.dish.id !== act.dishTicketId) return false;
+    if (claims.pickupTickets.has(win.dish.id) || claims.pickupWindows.has(act.targetId)) return false;
+    if (simHands.length >= RULES.handSlots) return false;
+    claims.pickupTickets.add(win.dish.id);
+    claims.pickupWindows.add(act.targetId);
+    simHands.push({
+      kind: 'food',
+      itemId: win.dish.itemId,
+      tableId: win.dish.tableId,
+      isReorder: win.dish.isReorder,
+    });
+    onPlannedPickup?.({ kind: 'food', itemId: win.dish.itemId, tableId: win.dish.tableId });
+    return true;
+  }
+
+  if (act.type === 'serve_food' && typeof act.targetId === 'number') {
+    const tbl = state.tables.find((t) => t.id === act.targetId);
+    if (!tbl || tbl.state !== 'waiting_food' || !tbl.orderItemId || claims.serve.has(tbl.id)) {
+      return false;
+    }
+    // Prefer exact table ticket match first, then any matching dish.
+    let idx = simHands.findIndex(
+      (h) => h.kind === 'food' && h.itemId === tbl.orderItemId && h.tableId === tbl.id && !h.orphaned,
+    );
+    if (idx === -1) {
+      idx = simHands.findIndex((h) => h.kind === 'food' && h.itemId === tbl.orderItemId);
+    }
+    if (idx === -1) return false;
+    const [used] = simHands.splice(idx, 1);
+    if (used.physicalIdx !== undefined) onPhysicalConsumed?.(used.physicalIdx);
+    claims.serve.add(tbl.id);
+    return true;
+  }
+
+  if (act.type === 'collect_check' && typeof act.targetId === 'number') {
+    const tbl = state.tables.find((t) => t.id === act.targetId);
+    if (!tbl || tbl.state !== 'ready_check' || claims.check.has(tbl.id)) return false;
+    claims.check.add(tbl.id);
+    return true;
+  }
+
+  if (act.type === 'bus_table' && typeof act.targetId === 'number') {
+    const tbl = state.tables.find((t) => t.id === act.targetId);
+    if (!tbl || tbl.state !== 'dirty' || claims.bus.has(tbl.id)) return false;
+    if (simHands.length >= RULES.handSlots) return false;
+    claims.bus.add(tbl.id);
+    simHands.push({ kind: 'dirty', itemId: 'dirty', tableId: tbl.id });
+    onPlannedPickup?.({ kind: 'dirty', itemId: 'dirty', tableId: tbl.id });
+    return true;
+  }
+
+  if (act.type === 'drop_dishes') {
+    let removedAny = false;
+    for (let i = simHands.length - 1; i >= 0; i--) {
+      if (simHands[i].kind === 'dirty' || simHands[i].orphaned) {
+        const [removed] = simHands.splice(i, 1);
+        if (removed.physicalIdx !== undefined) onPhysicalConsumed?.(removed.physicalIdx);
+        removedAny = true;
+      }
+    }
+    return removedAny;
+  }
+
+  return false;
+}
+
+function makeEmptyClaims() {
+  return {
+    takeOrder: new Set<number>(),
+    serve: new Set<number>(),
+    check: new Set<number>(),
+    bus: new Set<number>(),
+    pickupTickets: new Set<number>(),
+    pickupWindows: new Set<number>(),
+  };
+}
+
+/**
+ * Simulates waitress hands forward through `currentAction` + `actionQueue`,
+ * returning future hands, outlined planned pickups, and which physically held
+ * slots are already spoken for.
+ */
+export function simulateActionPlan(state: GameState): ActionPlanResult {
+  const simHands: SimHandEntry[] = state.waitress.hands.map((h, i) => ({ ...h, physicalIdx: i }));
+  const plannedPickups: PlannedTraySlot[] = [];
+  const spokenForPhysicalIndices = new Set<number>();
+  const claims = makeEmptyClaims();
+
   const actions: ActionItem[] = [];
   if (state.waitress.currentAction) actions.push(state.waitress.currentAction);
   for (const a of state.waitress.actionQueue) actions.push(a);
 
-  for (const act of actions) {
-    if (act.type === 'pickup_food' && typeof act.targetId === 'number') {
-      const win = state.passWindows[act.targetId];
-      if (win && win.state === 'ready' && win.dish && simHands.length < RULES.handSlots) {
-        simHands.push({ kind: 'food', itemId: win.dish.itemId, tableId: win.dish.tableId, isReorder: win.dish.isReorder });
+  actions.forEach((act, stepIdx) => {
+    stepActionValidation(
+      state,
+      act,
+      simHands,
+      claims,
+      (pickup) => {
+        plannedPickups.push({ ...pickup, stepIndex: stepIdx + 1 });
+      },
+      (physIdx) => {
+        spokenForPhysicalIndices.add(physIdx);
+      },
+    );
+  });
+
+  return {
+    projectedHands: simHands.map(({ physicalIdx: _p, ...rest }) => rest),
+    plannedPickups,
+    spokenForPhysicalIndices,
+  };
+}
+
+export function projectHands(state: GameState): HandItem[] {
+  return simulateActionPlan(state).projectedHands;
+}
+
+/**
+ * Re-validates `currentAction` and `actionQueue` against live world state.
+ * Removes impossible/dependent steps (e.g., cancelled pickup's delivery or purged
+ * ticket), preserves independent steps, and drops a brief SKIPPED marker on each.
+ */
+export function reconcileActionQueue(state: GameState, emitSkippedMarkers = true): ActionItem[] {
+  const w = state.waitress;
+  const simHands: SimHandEntry[] = w.hands.map((h, i) => ({ ...h, physicalIdx: i }));
+  const claims = makeEmptyClaims();
+  const pruned: ActionItem[] = [];
+
+  if (w.currentAction) {
+    const ok = stepActionValidation(state, w.currentAction, simHands, claims);
+    if (!ok) {
+      pruned.push(w.currentAction);
+      if (emitSkippedMarkers) {
+        addSkippedMarker(state, w.currentAction.x, w.currentAction.y, 'SKIPPED');
       }
-    } else if (act.type === 'serve_food' && typeof act.targetId === 'number') {
-      const tbl = state.tables.find((t) => t.id === act.targetId);
-      if (tbl && tbl.orderItemId) {
-        const idx = simHands.findIndex((h) => h.kind === 'food' && h.itemId === tbl.orderItemId);
-        if (idx !== -1) simHands.splice(idx, 1);
-      }
-    } else if (act.type === 'bus_table' && typeof act.targetId === 'number') {
-      if (simHands.length < RULES.handSlots) {
-        simHands.push({ kind: 'dirty', itemId: 'dirty', tableId: act.targetId });
-      }
-    } else if (act.type === 'drop_dishes') {
-      for (let i = simHands.length - 1; i >= 0; i--) {
-        if (simHands[i].kind === 'dirty' || simHands[i].orphaned) {
-          simHands.splice(i, 1);
-        }
+      w.currentAction = null;
+      w.taskTimer = 0;
+      w.taskDuration = 0;
+      w.activePath = [];
+      w.activePathKey = '';
+      w.moving = false;
+    }
+  }
+
+  const kept: ActionItem[] = [];
+  for (const act of w.actionQueue) {
+    const ok = stepActionValidation(state, act, simHands, claims);
+    if (ok) {
+      kept.push(act);
+    } else {
+      pruned.push(act);
+      if (emitSkippedMarkers) {
+        addSkippedMarker(state, act.x, act.y, 'SKIPPED');
       }
     }
   }
-  return simHands;
+  w.actionQueue = kept;
+  return pruned;
 }
 
 /**
@@ -202,14 +468,31 @@ export function reconcileOrphanedHands(state: GameState): void {
 export function seatGroupAtTable(state: GameState, groupId: number, tableId: number, seenTips?: SeenTips): boolean {
   const qIdx = state.queue.findIndex((g) => g.id === groupId);
   const tbl = state.tables.find((t) => t.id === tableId);
-  if (qIdx === -1 || !tbl || tbl.state !== 'empty' || tbl.seats < state.queue[qIdx].size) return false;
+  if (qIdx === -1 || !tbl) return false;
+  if (tbl.state !== 'empty') {
+    softDeny(state, tbl.x, tbl.y - 46, tbl.state === 'dirty' ? 'Clean First' : 'Occupied');
+    return false;
+  }
+  if (tbl.seats < state.queue[qIdx].size) {
+    softDeny(state, tbl.x, tbl.y - 46, `Needs ${state.queue[qIdx].size} Seats`);
+    return false;
+  }
 
-  const [group] = state.queue.splice(qIdx, 1);
+  const group = state.queue[qIdx];
+  const hadColorMatchAvailable = state.tables.some(
+    (t) => t.state === 'empty' && t.seats >= group.size && t.color === group.colorTag,
+  );
+
+  state.queue.splice(qIdx, 1);
   shiftQueueTargets(state);
   if (state.selectedQueueId === groupId) state.selectedQueueId = null;
   if (seenTips) seenTips.seat = true;
 
   const matched = group.colorTag === tbl.color;
+  if (!matched && hadColorMatchAvailable) {
+    state.shiftMetrics.colorMissesWhenMatchAvailable += 1;
+  }
+
   tbl.state = 'walking_in';
   tbl.group = group;
   tbl.hearts = Math.min(group.maxHearts, group.hearts + 0.7);
@@ -223,6 +506,9 @@ export function seatGroupAtTable(state: GameState, groupId: number, tableId: num
   tbl.colorMatched = matched;
   tbl.flairTipMult = 1.0;
   tbl.flairQuality = 'none';
+  tbl.reactionTimer = matched ? 0.45 : 0;
+
+  addTapRipple(state, tbl.x, tbl.y, matched ? '#E3B04B' : '#4F8A6E', Math.max(tbl.w, tbl.h) * 0.62);
 
   state.walkingGuests.push({
     kind: 'to_seat',
@@ -249,7 +535,14 @@ export function seatGroupAtTable(state: GameState, groupId: number, tableId: num
     restoreHearts(tbl, 1.0);
     const meta = TABLE_COLOR_META[tbl.color];
     const vipBonus = group.spec.wantsColorMatch ? RULES.score.vipColorBonus : 0;
-    grantPoints(state, RULES.score.colorMatch + vipBonus, 0, tbl.x, tbl.y - 96, group.spec.wantsColorMatch ? 'VIP MATCH!' : 'COLOR MATCH!');
+    grantPoints(
+      state,
+      RULES.score.colorMatch + vipBonus,
+      0,
+      tbl.x,
+      tbl.y - 96,
+      group.spec.wantsColorMatch ? 'VIP MATCH!' : 'COLOR MATCH!',
+    );
     addFeverCharge(state, RULES.feverCharge.colorMatch);
     state.events.push({ type: 'color_match', x: tbl.x, y: tbl.y });
     spawnParticles(state, tbl.x, tbl.y - 16, 10, 'heart', meta.fill);
@@ -272,61 +565,117 @@ export function seatGroupAtTable(state: GameState, groupId: number, tableId: num
   return true;
 }
 
-export function enqueueAction(state: GameState, action: ActionItem): boolean {
+export function enqueueAction(state: GameState, action: Omit<ActionItem, 'uid'>): boolean {
   const w = state.waitress;
-  if (w.actionQueue.length >= RULES.maxQueuedActions) return false;
+  if (w.actionQueue.length >= RULES.maxQueuedActions) {
+    softDeny(state, action.x, action.y - 24, 'Queue Full');
+    return false;
+  }
   const last = w.actionQueue[w.actionQueue.length - 1] ?? w.currentAction;
-  if (last && last.type === action.type && last.targetId === action.targetId) return false;
-  w.actionQueue.push(action);
+  if (
+    last &&
+    last.type === action.type &&
+    last.targetId === action.targetId &&
+    last.dishTicketId === action.dishTicketId
+  ) {
+    return false;
+  }
+  // Prevent queueing a duplicate pickup for the same dish ticket already anywhere in the plan.
+  if (action.type === 'pickup_food' && action.dishTicketId !== undefined) {
+    const all: ActionItem[] = [];
+    if (w.currentAction) all.push(w.currentAction);
+    all.push(...w.actionQueue);
+    if (all.some((a) => a.type === 'pickup_food' && a.dishTicketId === action.dishTicketId)) {
+      return false;
+    }
+  }
+  w.actionQueue.push({ ...action, uid: nextUid() });
+  addTapRipple(state, action.x, action.y, '#C41E2A', 36);
   state.events.push({ type: 'click' });
   return true;
 }
 
 export function cancelQueuedAction(state: GameState, queueIndex: number): boolean {
   if (queueIndex < 0 || queueIndex >= state.waitress.actionQueue.length) return false;
-  state.waitress.actionQueue.splice(queueIndex, 1);
-  state.events.push({ type: 'click' });
+  const [removed] = state.waitress.actionQueue.splice(queueIndex, 1);
+  if (removed) addSkippedMarker(state, removed.x, removed.y, 'UNDONE');
+  reconcileActionQueue(state, true);
+  state.events.push({ type: 'undo' });
   return true;
 }
 
+export function undoLastAction(state: GameState): boolean {
+  const w = state.waitress;
+  if (w.actionQueue.length > 0) {
+    const removed = w.actionQueue.pop()!;
+    addSkippedMarker(state, removed.x, removed.y, 'UNDONE');
+    reconcileActionQueue(state, true);
+    state.events.push({ type: 'undo' });
+    return true;
+  }
+  if (w.currentAction && w.taskTimer <= 0) {
+    const removed = w.currentAction;
+    w.currentAction = null;
+    w.activePath = [];
+    w.activePathKey = '';
+    w.moving = false;
+    addSkippedMarker(state, removed.x, removed.y, 'UNDONE');
+    state.events.push({ type: 'undo' });
+    return true;
+  }
+  return false;
+}
+
 export function handleTableTap(state: GameState, tbl: TableState, seenTips?: SeenTips): boolean {
-  if (state.selectedQueueId !== null && tbl.state === 'empty') {
+  if (state.selectedQueueId !== null) {
     const g = state.queue.find((q) => q.id === state.selectedQueueId);
-    if (g && tbl.seats >= g.size) {
-      return seatGroupAtTable(state, g.id, tbl.id, seenTips);
+    if (tbl.state === 'empty' && g) {
+      if (tbl.seats >= g.size) {
+        return seatGroupAtTable(state, g.id, tbl.id, seenTips);
+      }
+      softDeny(state, tbl.x, tbl.y - 46, `Needs ${g.size} Seats`);
+      return false;
     }
-    if (g && g.size > tbl.seats) {
-      state.events.push({ type: 'angry' });
-      addFloat(state, tbl.x, tbl.y - 46, `Needs ${g.size} Seats!`, '#C41E2A', 17);
+    if (g && (tbl.state === 'dirty' || tbl.state === 'browsing' || tbl.state === 'eating' || tbl.state === 'walking_in')) {
+      softDeny(state, tbl.x, tbl.y - 46, tbl.state === 'dirty' ? 'Clean First' : 'Occupied');
       return false;
     }
   }
 
   if (tbl.state === 'ready_order' || tbl.state === 'ready_reorder') {
-    return enqueueAction(state, { type: 'take_order', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+    const ok = enqueueAction(state, { type: 'take_order', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+    if (ok) addTapRipple(state, tbl.x, tbl.y, '#C41E2A', Math.max(tbl.w, tbl.h) * 0.52);
+    return ok;
   }
 
   if (tbl.state === 'waiting_food') {
     const projected = projectHands(state);
     const hasMatch = projected.some((h) => h.kind === 'food' && h.itemId === tbl.orderItemId);
     if (hasMatch) {
-      return enqueueAction(state, { type: 'serve_food', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+      const ok = enqueueAction(state, { type: 'serve_food', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+      if (ok) addTapRipple(state, tbl.x, tbl.y, '#4F8A6E', Math.max(tbl.w, tbl.h) * 0.54);
+      return ok;
     }
+    const holdsOtherFood = projected.some((h) => h.kind === 'food');
+    softDeny(state, tbl.x, tbl.y - 48, holdsOtherFood ? 'Wrong Dish' : 'Wait for Pass');
     return false;
   }
 
   if (tbl.state === 'ready_check') {
-    return enqueueAction(state, { type: 'collect_check', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+    const ok = enqueueAction(state, { type: 'collect_check', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+    if (ok) addTapRipple(state, tbl.x, tbl.y, '#E3B04B', Math.max(tbl.w, tbl.h) * 0.52);
+    return ok;
   }
 
   if (tbl.state === 'dirty') {
     const projected = projectHands(state);
     if (projected.length >= RULES.handSlots) {
-      state.events.push({ type: 'angry' });
-      addFloat(state, tbl.x, tbl.y - 46, 'Tray Full!', '#C41E2A', 16);
+      softDeny(state, tbl.x, tbl.y - 46, 'Tray Full');
       return false;
     }
-    return enqueueAction(state, { type: 'bus_table', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+    const ok = enqueueAction(state, { type: 'bus_table', targetId: tbl.id, x: tbl.stand.x, y: tbl.stand.y });
+    if (ok) addTapRipple(state, tbl.x, tbl.y, '#7D5438', Math.max(tbl.w, tbl.h) * 0.52);
+    return ok;
   }
 
   return false;
@@ -334,28 +683,48 @@ export function handleTableTap(state: GameState, tbl: TableState, seenTips?: See
 
 export function handlePassWindowTap(state: GameState, windowIdx: number): boolean {
   const win = state.passWindows[windowIdx];
-  if (!win || win.state !== 'ready' || !win.dish) return false;
-  const projected = projectHands(state);
-  if (projected.length >= RULES.handSlots) {
-    state.events.push({ type: 'angry' });
-    const lw = state.layout.kitchen.windows[windowIdx];
-    addFloat(state, lw.x, lw.y - 38, 'Tray Full!', '#C41E2A', 16);
+  const lw = state.layout.kitchen.windows[windowIdx];
+  if (!win || !lw) return false;
+  if (win.state !== 'ready' || !win.dish) {
+    if (state.cookingOrders.length > 0) {
+      softDeny(state, lw.x, lw.y - 36, 'Cooking…');
+    }
     return false;
   }
-  const lw = state.layout.kitchen.windows[windowIdx];
-  return enqueueAction(state, { type: 'pickup_food', targetId: windowIdx, x: lw.stand.x, y: lw.stand.y });
+  const projected = projectHands(state);
+  if (projected.length >= RULES.handSlots) {
+    softDeny(state, lw.x, lw.y - 38, 'Tray Full');
+    return false;
+  }
+  const ok = enqueueAction(state, {
+    type: 'pickup_food',
+    targetId: windowIdx,
+    dishTicketId: win.dish.id,
+    dishItemId: win.dish.itemId,
+    dishTableId: win.dish.tableId,
+    x: lw.stand.x,
+    y: lw.stand.y,
+  });
+  if (ok) addTapRipple(state, lw.x, lw.y, '#4F8A6E', 52);
+  return ok;
 }
 
 export function handleDishDropTap(state: GameState): boolean {
   const projected = projectHands(state);
+  const dd = state.layout.dishDrop;
   const canClear = projected.some((h) => h.kind === 'dirty' || h.orphaned);
-  if (!canClear) return false;
-  return enqueueAction(state, {
+  if (!canClear) {
+    softDeny(state, dd.x + dd.w / 2, dd.y + dd.h / 2 - 18, 'Nothing to Return');
+    return false;
+  }
+  const ok = enqueueAction(state, {
     type: 'drop_dishes',
     targetId: 'dish_drop',
-    x: state.layout.dishDrop.stand.x,
-    y: state.layout.dishDrop.stand.y,
+    x: dd.stand.x,
+    y: dd.stand.y,
   });
+  if (ok) addTapRipple(state, dd.x + dd.w / 2, dd.y + dd.h / 2, '#E3B04B', 54);
+  return ok;
 }
 
 export function handleTraySlotTap(state: GameState, slotIdx: number): boolean {
@@ -363,13 +732,16 @@ export function handleTraySlotTap(state: GameState, slotIdx: number): boolean {
   if (!item) return false;
   if (item.orphaned) {
     state.waitress.hands.splice(slotIdx, 1);
+    reconcileActionQueue(state, true);
     state.events.push({ type: 'dump' });
     addFloat(state, state.waitress.x, state.waitress.y - 108, 'Discarded', '#7A6F68', 15);
     return true;
   }
   // Convenient shortcut: tapping a held food tray slot auto-queues serving the matching waiting table!
   if (item.kind === 'food') {
-    const matchTbl = state.tables.find((t) => t.state === 'waiting_food' && t.orderItemId === item.itemId);
+    const matchTbl =
+      state.tables.find((t) => t.state === 'waiting_food' && t.id === item.tableId && t.orderItemId === item.itemId) ??
+      state.tables.find((t) => t.state === 'waiting_food' && t.orderItemId === item.itemId);
     if (matchTbl) return handleTableTap(state, matchTbl);
   }
   return false;
@@ -384,6 +756,7 @@ export function beginTask(state: GameState, action: ActionItem): void {
     const tbl = state.tables.find((t) => t.id === action.targetId);
     if (!tbl || (tbl.state !== 'ready_order' && tbl.state !== 'ready_reorder')) {
       w.currentAction = null;
+      reconcileActionQueue(state, true);
       return;
     }
     w.taskDuration = RULES.orderTime * ch.stats.orderTime * rushTaskMult;
@@ -391,26 +764,70 @@ export function beginTask(state: GameState, action: ActionItem): void {
     w.poseAnim = 'order_think';
     w.poseTimer = w.taskDuration;
   } else if (action.type === 'pickup_food') {
+    const winIdx = typeof action.targetId === 'number' ? action.targetId : -1;
+    const win = state.passWindows[winIdx];
+    if (
+      !win ||
+      win.state !== 'ready' ||
+      !win.dish ||
+      w.hands.length >= RULES.handSlots ||
+      (action.dishTicketId !== undefined && win.dish.id !== action.dishTicketId)
+    ) {
+      addSkippedMarker(state, action.x, action.y, 'SKIPPED');
+      w.currentAction = null;
+      reconcileActionQueue(state, true);
+      return;
+    }
     w.taskDuration = RULES.pickupTime * rushTaskMult;
     w.taskTimer = w.taskDuration;
     w.poseAnim = 'reach';
     w.poseTimer = w.taskDuration;
   } else if (action.type === 'serve_food') {
+    const tbl = state.tables.find((t) => t.id === action.targetId);
+    const hasDish =
+      tbl &&
+      tbl.state === 'waiting_food' &&
+      tbl.orderItemId &&
+      w.hands.some((h) => h.kind === 'food' && h.itemId === tbl.orderItemId);
+    if (!hasDish) {
+      addSkippedMarker(state, action.x, action.y, 'SKIPPED');
+      w.currentAction = null;
+      reconcileActionQueue(state, true);
+      return;
+    }
     w.taskDuration = RULES.serveTime * rushTaskMult;
     w.taskTimer = w.taskDuration;
     w.poseAnim = 'serve';
     w.poseTimer = w.taskDuration;
   } else if (action.type === 'collect_check') {
+    const tbl = state.tables.find((t) => t.id === action.targetId);
+    if (!tbl || tbl.state !== 'ready_check') {
+      w.currentAction = null;
+      reconcileActionQueue(state, true);
+      return;
+    }
     w.taskDuration = RULES.checkTime * rushTaskMult;
     w.taskTimer = w.taskDuration;
     w.poseAnim = 'bow';
     w.poseTimer = w.taskDuration;
   } else if (action.type === 'bus_table') {
+    const tbl = state.tables.find((t) => t.id === action.targetId);
+    if (!tbl || tbl.state !== 'dirty' || w.hands.length >= RULES.handSlots) {
+      w.currentAction = null;
+      reconcileActionQueue(state, true);
+      return;
+    }
     w.taskDuration = RULES.busTime * ch.stats.busTime * rushTaskMult;
     w.taskTimer = w.taskDuration;
     w.poseAnim = 'wipe';
     w.poseTimer = w.taskDuration;
   } else if (action.type === 'drop_dishes') {
+    const hasClearable = w.hands.some((h) => h.kind === 'dirty' || h.orphaned);
+    if (!hasClearable) {
+      w.currentAction = null;
+      reconcileActionQueue(state, true);
+      return;
+    }
     w.taskDuration = RULES.dropTime * rushTaskMult;
     w.taskTimer = w.taskDuration;
     w.poseAnim = 'reach';
@@ -476,13 +893,32 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     const winIdx = typeof action.targetId === 'number' ? action.targetId : -1;
     const win = state.passWindows[winIdx];
     if (!win || win.state !== 'ready' || !win.dish || w.hands.length >= RULES.handSlots) return;
+    if (action.dishTicketId !== undefined && win.dish.id !== action.dishTicketId) return;
     if (seenTips) seenTips.pickup = true;
 
     const dish = win.dish;
-    w.hands.push({ kind: 'food', itemId: dish.itemId, tableId: dish.tableId, isReorder: dish.isReorder, orphaned: false });
+    const otherWin = state.passWindows[winIdx === 0 ? 1 : 0];
+    const otherReady = otherWin?.state === 'ready' && otherWin.dish !== null;
+    const hasOtherPickupQueued = w.actionQueue.some(
+      (a) => a.type === 'pickup_food' && a.targetId === (winIdx === 0 ? 1 : 0),
+    );
+
+    w.hands.push({
+      kind: 'food',
+      itemId: dish.itemId,
+      tableId: dish.tableId,
+      isReorder: dish.isReorder,
+      orphaned: false,
+    });
     win.state = 'empty';
     win.dish = null;
     win.pulse = 0;
+
+    if (w.hands.filter((h) => h.kind === 'food').length >= 2 && seenTips) {
+      seenTips.doublePickup = true;
+    } else if (otherReady && !hasOtherPickupQueued && w.hands.length === 1) {
+      state.shiftMetrics.singleServesWhenPairReady += 1;
+    }
 
     const lw = state.layout.kitchen.windows[winIdx];
     state.events.push({ type: 'pickup' });
@@ -490,10 +926,16 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     spawnParticles(state, lw.x, lw.y, 6, 'sparkle', '#4F8A6E');
     fillPassWindows(state, true);
     reconcileOrphanedHands(state);
+    reconcileActionQueue(state, true);
   } else if (action.type === 'serve_food') {
     const tbl = state.tables.find((t) => t.id === action.targetId);
     if (!tbl || tbl.state !== 'waiting_food' || !tbl.orderItemId || !tbl.group) return;
-    const hIdx = w.hands.findIndex((h) => h.kind === 'food' && h.itemId === tbl.orderItemId);
+    let hIdx = w.hands.findIndex(
+      (h) => h.kind === 'food' && h.itemId === tbl.orderItemId && h.tableId === tbl.id && !h.orphaned,
+    );
+    if (hIdx === -1) {
+      hIdx = w.hands.findIndex((h) => h.kind === 'food' && h.itemId === tbl.orderItemId);
+    }
     if (hIdx === -1) return;
     w.hands.splice(hIdx, 1);
     if (seenTips) seenTips.serve = true;
@@ -507,17 +949,19 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     tbl.eatTimer = tbl.eatDuration;
     tbl.pulseTimer = 0.4;
     tbl.squashTimer = 0.3;
+    tbl.reactionTimer = 0.55;
 
     restoreHearts(tbl, 1.0 + ch.stats.serveHearts);
     if (isReorder) state.reordersServed += 1;
 
-    // Back-to-back delivery streak!
-    if (state.elapsed - state.lastServeTime <= RULES.doubleServeWindow) {
+    // Back-to-back delivery streak uses continuous serviceElapsed (runs during Last Orders, stops on pause).
+    if (state.serviceElapsed - state.lastServeTime <= RULES.doubleServeWindow) {
       state.serveStreak += 1;
     } else {
       state.serveStreak = 1;
     }
-    state.lastServeTime = state.elapsed;
+    state.lastServeTime = state.serviceElapsed;
+    if (state.serveStreak >= 2 && seenTips) seenTips.doublePickup = true;
 
     holdPose(state, 'serve', 0.48);
     sayLine(state, 'serve', 1.25);
@@ -542,6 +986,7 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     }
 
     reconcileOrphanedHands(state);
+    reconcileActionQueue(state, true);
   } else if (action.type === 'collect_check') {
     const tbl = state.tables.find((t) => t.id === action.targetId);
     if (!tbl || tbl.state !== 'ready_check' || !tbl.group) return;
@@ -586,6 +1031,7 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     tbl.colorMatched = false;
     tbl.flairTipMult = 1.0;
     tbl.flairQuality = 'none';
+    tbl.reactionTimer = 0;
     tbl.squashTimer = 0.22;
   } else if (action.type === 'bus_table') {
     const tbl = state.tables.find((t) => t.id === action.targetId);
@@ -610,18 +1056,39 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
     const dirtyCount = w.hands.filter((h) => h.kind === 'dirty').length;
     if (seenTips) seenTips.drop = true;
 
-    w.hands = w.hands.filter((h) => h.kind === 'food' && !h.orphaned);
     const isDouble = dirtyCount >= 2;
+    if (isDouble && seenTips) {
+      seenTips.doubleReturn = true;
+    } else if (dirtyCount === 1 && state.tables.some((t) => t.state === 'dirty')) {
+      state.shiftMetrics.singleDirtyDropsWhenPairAvailable += 1;
+    }
+
+    w.hands = w.hands.filter((h) => h.kind === 'food' && !h.orphaned);
     state.events.push({ type: 'dump', flag: isDouble });
     if (dirtyCount > 0) {
       const pts = dirtyCount * RULES.score.drop + (isDouble ? RULES.score.doubleDrop : 0);
-      grantPoints(state, pts, 0, state.layout.dishDrop.x + state.layout.dishDrop.w / 2, state.layout.dishDrop.y + 120, isDouble ? '×2 CLEAR!' : '');
+      grantPoints(
+        state,
+        pts,
+        0,
+        state.layout.dishDrop.x + state.layout.dishDrop.w / 2,
+        state.layout.dishDrop.y + 120,
+        isDouble ? '×2 CLEAR!' : '',
+      );
       addSpecialCharge(state, 'drop');
       addFeverCharge(state, RULES.feverCharge.drop);
     } else {
       addFloat(state, state.layout.dishDrop.x + state.layout.dishDrop.w / 2, state.layout.dishDrop.y + 110, 'Cleared', '#7A6F68', 16);
     }
-    spawnParticles(state, state.layout.dishDrop.x + state.layout.dishDrop.w / 2, state.layout.dishDrop.y + 52, isDouble ? 14 : 6, 'star', '#4F8A6E');
+    spawnParticles(
+      state,
+      state.layout.dishDrop.x + state.layout.dishDrop.w / 2,
+      state.layout.dishDrop.y + 52,
+      isDouble ? 14 : 6,
+      'star',
+      '#4F8A6E',
+    );
+    reconcileActionQueue(state, true);
   }
 }
 

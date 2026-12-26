@@ -1,4 +1,5 @@
 let rngFn: () => number = () => Math.random();
+let cosmeticRngFn: () => number = () => Math.random();
 
 export function setRng(fn: () => number): void {
   rngFn = fn;
@@ -6,6 +7,14 @@ export function setRng(fn: () => number): void {
 
 export function resetRng(): void {
   rngFn = () => Math.random();
+}
+
+export function setCosmeticRng(fn: () => number): void {
+  cosmeticRngFn = fn;
+}
+
+export function resetCosmeticRng(): void {
+  cosmeticRngFn = () => Math.random();
 }
 
 export function createSeededRng(seed: number): () => number {
@@ -18,6 +27,7 @@ export function createSeededRng(seed: number): () => number {
   };
 }
 
+// Gameplay RNG stream — deterministic per seed across spawns, timers, orders, and pacing.
 export function rand(): number {
   return rngFn();
 }
@@ -32,6 +42,19 @@ export function randRange(min: number, max: number): number {
 
 export function randInt(min: number, max: number): number {
   return Math.floor(min + rand() * (max - min + 1));
+}
+
+// Independent cosmetic RNG stream — particles, confetti, quotes, steam, shake.
+export function cosmeticRand(): number {
+  return cosmeticRngFn();
+}
+
+export function cosmeticChoice<T>(arr: readonly T[]): T {
+  return arr[Math.floor(cosmeticRand() * arr.length)];
+}
+
+export function cosmeticRange(min: number, max: number): number {
+  return min + cosmeticRand() * (max - min);
 }
 
 export function lerp(a: number, b: number, t: number): number {

@@ -40,6 +40,7 @@ export function createGameState(
       colorMatched: false,
       flairTipMult: 1.0,
       flairQuality: 'none',
+      reactionTimer: 0,
     }));
 
   const shiftDuration = qaMode ? Math.min(lv.duration, 28) : lv.duration;
@@ -49,12 +50,14 @@ export function createGameState(
     countdown: qaMode ? 0.9 : 2.6,
     lastCountNum: 4,
     elapsed: 0,
+    serviceElapsed: 0,
     timeLeft: shiftDuration,
     closingLeft: qaMode ? 12 : RULES.closingGrace,
     score: 0,
     displayScore: 0,
     tipScore: 0,
     starsReached: 0,
+    highestStarPopped: 0,
     servedGuests: 0,
     reordersServed: 0,
     walkouts: 0,
@@ -112,6 +115,8 @@ export function createGameState(
       hands: [],
       actionQueue: [],
       currentAction: null,
+      activePath: [],
+      activePathKey: '',
       taskTimer: 0,
       taskDuration: 0,
       dustTimer: 0,
@@ -132,6 +137,15 @@ export function createGameState(
 
     tables,
     floatingTexts: [],
+    tapRipples: [],
+    skippedMarkers: [],
+    shiftMetrics: {
+      singleDirtyDropsWhenPairAvailable: 0,
+      singleServesWhenPairReady: 0,
+      colorMissesWhenMatchAvailable: 0,
+      specialReadyUnusedSeconds: 0,
+      missedTablesidePrompts: 0,
+    },
     particles: [],
     confetti: [],
     events: [],
@@ -169,10 +183,18 @@ export function relayoutGameState(state: GameState, newLayout: VenueLayout): voi
     }
   });
 
-  state.waitress.x = Math.max(newLayout.queueZone.x + newLayout.queueZone.w + 20, Math.min(newLayout.stageW - 90, state.waitress.x + dxSpawn * 0.25));
-  state.waitress.y = Math.max(newLayout.floor.y + 80, Math.min(newLayout.stageH - 30, state.waitress.y + dySpawn * 0.25));
+  state.waitress.x = Math.max(
+    newLayout.queueZone.x + newLayout.queueZone.w + 20,
+    Math.min(newLayout.stageW - 90, state.waitress.x + dxSpawn * 0.25),
+  );
+  state.waitress.y = Math.max(
+    newLayout.floor.y + 80,
+    Math.min(newLayout.stageH - 30, state.waitress.y + dySpawn * 0.25),
+  );
+  // Invalidate cached walk path so movement immediately recomputes against new geometry.
+  state.waitress.activePath = [];
+  state.waitress.activePathKey = '';
 
-  // Refresh queued action target coordinates
   const refreshAction = (a: { type: string; targetId: number | string; x: number; y: number } | null): void => {
     if (!a) return;
     if (a.type === 'pickup_food' && typeof a.targetId === 'number') {
@@ -184,7 +206,13 @@ export function relayoutGameState(state: GameState, newLayout: VenueLayout): voi
     } else if (a.type === 'drop_dishes') {
       a.x = newLayout.dishDrop.stand.x;
       a.y = newLayout.dishDrop.stand.y;
-    } else if (typeof a.targetId === 'number') {
+    } else if (
+      (a.type === 'take_order' ||
+        a.type === 'serve_food' ||
+        a.type === 'collect_check' ||
+        a.type === 'bus_table') &&
+      typeof a.targetId === 'number'
+    ) {
       const tbl = state.tables.find((t) => t.id === a.targetId);
       if (tbl) {
         a.x = tbl.stand.x;

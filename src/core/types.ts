@@ -268,6 +268,7 @@ export interface TableState extends TableConfig {
   colorMatched: boolean;
   flairTipMult: number;
   flairQuality: 'none' | 'good' | 'great' | 'perfect';
+  reactionTimer: number;
 }
 
 export interface HandItem {
@@ -276,6 +277,38 @@ export interface HandItem {
   tableId: number;
   isReorder?: boolean;
   orphaned?: boolean;
+}
+
+export interface PlannedTraySlot {
+  kind: 'food' | 'dirty';
+  itemId: DishId | 'dirty';
+  tableId: number;
+  stepIndex: number;
+}
+
+export interface TapRipple {
+  x: number;
+  y: number;
+  color: string;
+  life: number;
+  maxLife: number;
+  radius: number;
+}
+
+export interface SkippedMarker {
+  x: number;
+  y: number;
+  label: string;
+  life: number;
+  maxLife: number;
+}
+
+export interface ShiftMetrics {
+  singleDirtyDropsWhenPairAvailable: number;
+  singleServesWhenPairReady: number;
+  colorMissesWhenMatchAvailable: number;
+  specialReadyUnusedSeconds: number;
+  missedTablesidePrompts: number;
 }
 
 export type ActionType =
@@ -287,8 +320,13 @@ export type ActionType =
   | 'drop_dishes';
 
 export interface ActionItem {
+  uid: number;
   type: ActionType;
   targetId: number | string;
+  /** For pickup_food: binds pickup to the specific ReadyDish ticket ID, not only window index. */
+  dishTicketId?: number;
+  dishItemId?: DishId;
+  dishTableId?: number;
   x: number;
   y: number;
 }
@@ -429,7 +467,9 @@ export interface SimEvent {
     | 'banner'
     | 'stage_end'
     | 'shake'
-    | 'hitstop';
+    | 'hitstop'
+    | 'soft_deny'
+    | 'undo';
   value?: number;
   text?: string;
   flag?: boolean;
@@ -446,6 +486,9 @@ export interface SeenTips {
   check: boolean;
   clear: boolean;
   drop: boolean;
+  doublePickup: boolean;
+  doubleReturn: boolean;
+  skipped: boolean;
 }
 
 export interface GameState {
@@ -454,12 +497,15 @@ export interface GameState {
   countdown: number;
   lastCountNum: number;
   elapsed: number;
+  /** Runs continuously through 'playing' AND 'closing' (not countdown/paused/ended). */
+  serviceElapsed: number;
   timeLeft: number;
   closingLeft: number;
   score: number;
   displayScore: number;
   tipScore: number;
   starsReached: number;
+  highestStarPopped: number;
   servedGuests: number;
   reordersServed: number;
   walkouts: number;
@@ -523,6 +569,8 @@ export interface GameState {
     hands: HandItem[];
     actionQueue: ActionItem[];
     currentAction: ActionItem | null;
+    activePath: Array<{ x: number; y: number }>;
+    activePathKey: string;
     taskTimer: number;
     taskDuration: number;
     dustTimer: number;
@@ -541,6 +589,9 @@ export interface GameState {
 
   tables: TableState[];
   floatingTexts: FloatingText[];
+  tapRipples: TapRipple[];
+  skippedMarkers: SkippedMarker[];
+  shiftMetrics: ShiftMetrics;
   particles: Particle[];
   confetti: ConfettiPiece[];
   events: SimEvent[];
@@ -570,4 +621,5 @@ export interface GameSettings {
   sfxMuted: boolean;
   bgmMuted: boolean;
   reducedShake: boolean;
+  tutorialCompleted?: boolean;
 }

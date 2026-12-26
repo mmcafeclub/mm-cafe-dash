@@ -72,6 +72,7 @@ export function loadSettings(): GameSettings {
     sfxMuted: false,
     bgmMuted: false,
     reducedShake: Boolean(prefersReduced),
+    tutorialCompleted: false,
   };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -82,6 +83,7 @@ export function loadSettings(): GameSettings {
       sfxMuted: Boolean(p.sfxMuted),
       bgmMuted: Boolean(p.bgmMuted),
       reducedShake: p.reducedShake !== undefined ? Boolean(p.reducedShake) : defaults.reducedShake,
+      tutorialCompleted: Boolean(p.tutorialCompleted),
     };
   } catch {
     return defaults;
