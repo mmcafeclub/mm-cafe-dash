@@ -5,6 +5,7 @@ import {
   handleDishDropTap,
   handleFloorSpillTap,
   handlePassWindowTap,
+  handleStageTap,
   handleTableTap,
   seatGroupAtTable,
   setActiveHoldTarget,
@@ -14,6 +15,7 @@ import {
 import { isSignatureBonusActive } from '../src/sim/combo.ts';
 import { createSeededRng, setCosmeticRng, setRng } from '../src/sim/rng.ts';
 import { updateSimulation } from '../src/sim/simulation.ts';
+import { stageInputDown, stageInputUp } from '../src/sim/stage.ts';
 import { createGameState } from '../src/sim/state.ts';
 import { tapTableAccent, tapTablesidePrompt } from '../src/sim/tableside.ts';
 
@@ -26,6 +28,8 @@ export interface PolicyShiftOptions {
   policy?: BotPolicy;
   chefsTouchMode?: ChefsTouchMode;
   playChefTouch?: boolean;
+  playStage?: boolean;
+  stageEnabled?: boolean;
   gateInputsOnClassicOverlay?: boolean;
   thinkInterval?: number;
   assertSeatsFit?: boolean;
@@ -68,6 +72,11 @@ export interface PolicyShiftResult {
   floorSlips: number;
   multiGuestOrdersCompleted: number;
   midWalkRedirects: number;
+  stageOffersShown: number;
+  stageShowsCompleted: number;
+  stagePerfects: number;
+  stageHandsFullMisses: number;
+  stagePointsEarned: number;
   maxSpawnedSize: number;
 }
 
@@ -79,6 +88,8 @@ export function runPolicyShift(opts: PolicyShiftOptions): PolicyShiftResult {
     policy = 'common',
     chefsTouchMode = 'accent',
     playChefTouch = policy !== 'service_only',
+    playStage = policy !== 'service_only',
+    stageEnabled = true,
     gateInputsOnClassicOverlay = true,
     thinkInterval = 0.25,
     assertSeatsFit = false,
@@ -94,6 +105,7 @@ export function runPolicyShift(opts: PolicyShiftOptions): PolicyShiftResult {
     { top: 0, right: 0, bottom: 0, left: 0 },
     false,
     chefsTouchMode,
+    stageEnabled,
   );
   const maxSeats = Math.max(...state.tables.map((t) => t.seats));
   let maxSpawnedSize = 0;
@@ -107,6 +119,41 @@ export function runPolicyShift(opts: PolicyShiftOptions): PolicyShiftResult {
     for (const g of state.queue) {
       if (g.size > maxSpawnedSize) maxSpawnedSize = g.size;
       if (assertSeatsFit) expect(g.size).toBeLessThanOrEqual(maxSeats);
+    }
+
+    // Play active Stage performance accurately (room is frozen while performing)
+    if (state.stagePerf) {
+      const p = state.stagePerf;
+      if (p.phase === 'active') {
+        if (p.act === 'sing') {
+          if (!p.isHolding && p.holdEndTime === null && p.phaseElapsed >= 0.30) {
+            stageInputDown(state);
+          } else if (p.isHolding && p.phaseElapsed >= p.activeDuration * 0.80) {
+            stageInputUp(state);
+          }
+        } else if (p.act === 'guitar') {
+          const hit = p.beats.find((b) => b.state === 'pending' && Math.abs(p.phaseElapsed - b.time) <= 0.06);
+          if (hit) stageInputDown(state);
+        } else if (p.act === 'dance_a') {
+          if (step % 3 === 0 && p.taps < p.targetTaps) {
+            stageInputDown(state);
+          }
+        } else {
+          const echoTime = p.phaseElapsed - p.echoDemoDuration;
+          const hit = p.beats.find(
+            (b) => !b.isRest && b.state === 'pending' && echoTime >= 0 && Math.abs(echoTime - b.time) <= 0.06,
+          );
+          if (hit) stageInputDown(state);
+        }
+      }
+      updateSimulation(state, dt);
+      if (state.events.length > 0) {
+        for (const ev of state.events) {
+          if (ev.type === 'coin') tablesCompleted += 1;
+        }
+        state.events = [];
+      }
+      continue;
     }
 
     // Play active Chef's Touch prompt
@@ -268,6 +315,18 @@ export function runPolicyShift(opts: PolicyShiftOptions): PolicyShiftResult {
           }
         }
 
+        // F2. Take Live Stage offer when empty-handed and no critical guest emergency
+        if (
+          !acted &&
+          playStage &&
+          state.stageOffer &&
+          w.hands.length === 0 &&
+          !emergencyTbl &&
+          state.stageOffer.timeLeft >= 3.0
+        ) {
+          acted = handleStageTap(state);
+        }
+
         // G. Pick up ready dish from 2-window pass
         if (!acted && hasFreeHand) {
           const readyWin = state.passWindows.find((pw) => pw.state === 'ready' && pw.dish !== null);
@@ -365,6 +424,11 @@ export function runPolicyShift(opts: PolicyShiftOptions): PolicyShiftResult {
     floorSlips: m.floorSlips,
     multiGuestOrdersCompleted: m.multiGuestOrdersCompleted,
     midWalkRedirects: m.midWalkRedirects,
+    stageOffersShown: m.stageOffersShown,
+    stageShowsCompleted: m.stageShowsCompleted,
+    stagePerfects: m.stagePerfects,
+    stageHandsFullMisses: m.stageHandsFullMisses,
+    stagePointsEarned: m.stagePointsEarned,
     maxSpawnedSize,
   };
 }

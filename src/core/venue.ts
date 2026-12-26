@@ -272,22 +272,25 @@ export function computeVenueLayout(
   const diningCenterX = Math.round((diningLeft + diningRight) / 2);
   const diningSpan = Math.max(660, diningRight - diningLeft);
 
-  // Realistic 2-Window Kitchen Pass + Dish Return station centered over dining room
-  const winW = 144;
-  const winH = 74;
-  const passW = 356;
+  // Realistic 2-Window Kitchen Pass + Dish Return + Live Stage Spot centered over dining room
+  const winW = 140;
+  const winH = 72;
+  const passW = 340;
   const passH = 114;
-  const dropW = 176;
+  const dropW = 158;
   const dropH = 114;
-  const stationGap = 24;
-  const totalTopW = passW + stationGap + dropW;
+  const stageSpotW = 166;
+  const stationGap = 18;
+  const totalTopW = passW + stationGap + dropW + stationGap + stageSpotW;
   const passX = Math.round(diningCenterX - totalTopW / 2);
   const passY = floorY + 14;
   const dropX = passX + passW + stationGap;
   const dropY = passY;
+  const stageX = dropX + dropW + stationGap;
+  const stageY = passY;
 
-  const w0x = passX + 94;
-  const w1x = passX + passW - 94;
+  const w0x = passX + 86;
+  const w1x = passX + passW - 86;
   const wy = passY + 64;
 
   // Per-level dining floor presets with rotating runner palettes
@@ -448,6 +451,14 @@ export function computeVenueLayout(
       w: dropW,
       h: dropH,
       stand: { x: dropX + dropW / 2, y: dropY + dropH + 34 },
+    },
+    stageSpot: {
+      x: stageX,
+      y: stageY,
+      w: stageSpotW,
+      h: passH,
+      center: { x: stageX + Math.round(stageSpotW / 2), y: stageY + Math.round(passH / 2) },
+      stand: { x: stageX + Math.round(stageSpotW / 2), y: stageY + passH + 34 },
     },
     floorSpillAnchors,
     spawn,

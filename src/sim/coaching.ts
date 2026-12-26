@@ -19,6 +19,9 @@ export function buildContextualCoachingTip(state: GameState): string {
   if (m.floorSlips > 0) {
     return 'Tip: Route around wet floor puddles — or hold on them with a free hand to clear them for +120.';
   }
+  if (m.stageHandsFullMisses > 0) {
+    return 'Tip: Clear both hands before stepping onto the live Stage — arriving loaded wastes time without starting the show.';
+  }
   if (state.character.id === 'iris' && m.irisCharmActivations > 0 && m.irisCharmChecks === 0) {
     return 'Tip: Bank high-value checks for Fever or Peak Hour — Starlight Charm doubles tips during both!';
   }

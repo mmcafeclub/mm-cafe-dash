@@ -900,3 +900,294 @@
   -webkit-text-stroke: 3px var(--mm-ink);
   text-shadow: 0 7px 0 var(--mm-ink);
 }
+
+/* ========================================================================= */
+/* Live Stage Performance Overlay (lower-center, performer stays visible!)   */
+/* ========================================================================= */
+
+.stage-perf-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: calc(20px + var(--safe-bottom) * 0.35);
+  pointer-events: none;
+  z-index: 24;
+}
+
+.sp-card {
+  width: min(500px, 88%);
+  padding: 16px 22px 14px;
+  border-radius: 22px;
+  border: 4px solid var(--mm-ink);
+  background: linear-gradient(180deg, #321324 0%, #1C1018 100%);
+  box-shadow: 0 10px 0 var(--mm-ink), 0 22px 46px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  pointer-events: auto;
+  color: var(--mm-paper);
+}
+.sp-card.pulse {
+  animation: spCardPulse 0.18s ease-out;
+}
+@keyframes spCardPulse {
+  0% { transform: scale(1.03); }
+  100% { transform: scale(1); }
+}
+
+.sp-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+}
+.sp-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: var(--mm-gold-bright);
+}
+.sp-title {
+  font-family: var(--font-arcade);
+  font-size: 30px;
+  line-height: 1;
+  letter-spacing: 0.05em;
+  color: #FFFFFF;
+  text-shadow: 0 3px 0 var(--mm-ink);
+}
+.sp-sub {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: rgba(251, 244, 234, 0.85);
+}
+
+.sp-visual {
+  width: 100%;
+  min-height: 54px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sp-count-big {
+  font-family: var(--font-arcade);
+  font-size: 46px;
+  line-height: 1;
+  color: var(--mm-gold-bright);
+  text-shadow: 0 4px 0 var(--mm-ink);
+}
+
+/* Sing hold-and-release bar */
+.sp-sing-track {
+  position: relative;
+  width: 100%;
+  height: 28px;
+  border-radius: 999px;
+  background: rgba(251, 244, 234, 0.14);
+  border: 3px solid var(--mm-ink);
+  overflow: hidden;
+}
+.sp-sing-sweet {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 70%;
+  width: 22%;
+  background: linear-gradient(90deg, rgba(246, 201, 91, 0.45) 0%, rgba(246, 201, 91, 0.9) 50%, rgba(246, 201, 91, 0.45) 100%);
+  border-left: 2px dashed #FFF6CF;
+  border-right: 2px dashed #FFF6CF;
+}
+.sp-sing-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background: linear-gradient(90deg, #C41E2A 0%, #EA7484 100%);
+  opacity: 0.92;
+}
+.sp-sing-head {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 6px;
+  margin-left: -3px;
+  background: #FFFFFF;
+  border: 1.5px solid var(--mm-ink);
+  border-radius: 3px;
+}
+
+/* Guitar strum beat lane */
+.sp-beat-lane {
+  position: relative;
+  width: 100%;
+  height: 44px;
+  border-radius: 14px;
+  background: rgba(251, 244, 234, 0.1);
+  border: 3px solid var(--mm-ink);
+  overflow: hidden;
+}
+.sp-beat-hitline {
+  position: absolute;
+  left: 22%;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  margin-left: -3px;
+  background: var(--mm-gold-bright);
+  box-shadow: 0 0 12px rgba(246, 201, 91, 0.85);
+}
+.sp-beat-marker {
+  position: absolute;
+  top: 50%;
+  width: 26px;
+  height: 26px;
+  margin-left: -13px;
+  margin-top: -13px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #F6C95B 0%, #D49A24 100%);
+  border: 3px solid var(--mm-ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 900;
+  color: var(--mm-ink);
+}
+.sp-beat-marker.perfect { background: #4F8A6E; color: #FFFFFF; transform: scale(1.12); }
+.sp-beat-marker.good { background: #6CA88B; color: #FFFFFF; }
+.sp-beat-marker.miss { background: #8E1B22; color: #FFFFFF; opacity: 0.45; }
+
+/* Pop Dance A rapid step meter */
+.sp-dance-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+}
+.sp-dance-pips {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 6px;
+}
+.sp-dance-pip {
+  height: 22px;
+  border-radius: 7px;
+  background: rgba(251, 244, 234, 0.14);
+  border: 2.5px solid var(--mm-ink);
+}
+.sp-dance-pip.on {
+  background: linear-gradient(180deg, #F6C95B 0%, #EA7484 100%);
+  box-shadow: 0 0 10px rgba(246, 201, 91, 0.65);
+}
+.sp-dance-count {
+  font-family: var(--font-arcade);
+  font-size: 16px;
+  letter-spacing: 0.08em;
+  color: var(--mm-gold-bright);
+}
+
+/* Rhythm Echo B pads */
+.sp-echo-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  width: 100%;
+}
+.sp-echo-pad {
+  height: 46px;
+  border-radius: 12px;
+  border: 3px solid var(--mm-ink);
+  background: rgba(251, 244, 234, 0.14);
+  color: var(--mm-paper);
+  font-family: var(--font-arcade);
+  font-size: 15px;
+  letter-spacing: 0.06em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.sp-echo-pad.rest {
+  border-style: dashed;
+  border-color: rgba(234, 116, 132, 0.6);
+  color: var(--mm-pink);
+  background: rgba(122, 31, 75, 0.35);
+}
+.sp-echo-pad.demo {
+  background: linear-gradient(180deg, #F6C95B 0%, #D49A24 100%);
+  color: var(--mm-ink);
+  transform: scale(1.06);
+  box-shadow: 0 0 16px rgba(246, 201, 91, 0.85);
+}
+.sp-echo-pad.perfect { background: #4F8A6E; color: #FFFFFF; }
+.sp-echo-pad.good { background: #6CA88B; color: #FFFFFF; }
+.sp-echo-pad.miss { background: #C41E2A; color: #FFFFFF; }
+
+.sp-grade {
+  font-family: var(--font-arcade);
+  font-size: 22px;
+  letter-spacing: 0.07em;
+  padding: 4px 16px;
+  border-radius: 999px;
+  border: 2.5px solid var(--mm-ink);
+  background: var(--mm-gold-bright);
+  color: var(--mm-ink);
+}
+.sp-grade.great { background: #4F8A6E; color: #FFFFFF; }
+.sp-grade.good { background: #EA7484; color: #FFFFFF; }
+.sp-grade.miss { background: #6E5D64; color: #FFFFFF; }
+
+.sp-action-btn {
+  width: 100%;
+  min-height: 54px;
+  border-radius: 14px;
+  border: 4px solid var(--mm-ink);
+  background: linear-gradient(180deg, #F6C95B 0%, #D49A24 100%);
+  color: var(--mm-ink);
+  font-family: var(--font-arcade);
+  font-size: 25px;
+  letter-spacing: 0.09em;
+  box-shadow: 0 5px 0 var(--mm-ink);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.sp-action-btn.holding,
+.sp-action-btn:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow: 0 2px 0 var(--mm-ink);
+  background: linear-gradient(180deg, #EA7484 0%, #C41E2A 100%);
+  color: #FFFFFF;
+}
+.sp-action-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.sp-timer-track {
+  width: 100%;
+  height: 9px;
+  border-radius: 999px;
+  background: rgba(251, 244, 234, 0.16);
+  border: 2px solid var(--mm-ink);
+  overflow: hidden;
+}
+.sp-timer-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #EA7484 0%, #F6C95B 100%);
+}
+
+@media (max-height: 460px) {
+  .stage-perf-overlay { padding-bottom: calc(10px + var(--safe-bottom) * 0.25); }
+  .sp-card { padding: 10px 16px 10px; gap: 7px; }
+  .sp-title { font-size: 24px; }
+  .sp-action-btn { min-height: 44px; font-size: 20px; }
+}
+

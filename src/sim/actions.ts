@@ -15,6 +15,7 @@ import { getFloorSpillStandCandidates, pickBestStandPoint } from './pathing.ts';
 import { cosmeticChoice, cosmeticRange, randChoice, randRange } from './rng.ts';
 import { computeCheckPayout, computeStars } from './scoring.ts';
 import { nextUid } from './state.ts';
+import { startStagePerformance } from './stage.ts';
 import { triggerSignatureFinish } from './tableside.ts';
 
 const CONFETTI_COLORS = ['#C41E2A', '#E3B04B', '#EA7484', '#4F8A6E', '#7A1F4B', '#FBF4EA'] as const;
@@ -281,6 +282,9 @@ function isActionValid(state: GameState, act: ActionItem): boolean {
   }
   if (act.type === 'drop_dishes') {
     return w.hands.some((h) => h.kind === 'dirty' || h.orphaned);
+  }
+  if (act.type === 'perform_stage') {
+    return Boolean(state.stageOffer);
   }
   return false;
 }
@@ -649,6 +653,25 @@ export function handleDishDropTap(state: GameState): boolean {
     y: dd.stand.y,
   });
   if (ok) addTapRipple(state, dd.x + dd.w / 2, dd.y + dd.h / 2, '#E3B04B', 54);
+  return ok;
+}
+
+export function handleStageTap(state: GameState): boolean {
+  const spot = state.layout.stageSpot;
+  if (!state.stageOffer) {
+    softDeny(state, spot.center.x, spot.y + 12, state.stageEnabled && state.level.stageOffersMax > 0 ? 'Stage Quiet' : 'No Show');
+    return false;
+  }
+  state.selectedQueueId = null;
+  const ok = setDestinationAction(state, {
+    type: 'perform_stage',
+    targetId: 'stage_spot',
+    x: spot.stand.x,
+    y: spot.stand.y,
+  });
+  if (ok) {
+    addTapRipple(state, spot.center.x, spot.center.y, state.waitress.hands.length > 0 ? '#C41E2A' : '#F6C95B', 62);
+  }
   return ok;
 }
 
@@ -1073,6 +1096,27 @@ export function beginTask(state: GameState, action: ActionItem): void {
     w.taskTimer = w.taskDuration;
     w.poseAnim = 'reach';
     w.poseTimer = w.taskDuration;
+  } else if (action.type === 'perform_stage') {
+    const spot = state.layout.stageSpot;
+    if (!state.stageOffer) {
+      w.currentAction = null;
+      addFloat(state, spot.center.x, spot.y + 8, 'Show Ended', '#7A6F68', 15);
+      return;
+    }
+    if (w.hands.length > 0) {
+      state.shiftMetrics.stageHandsFullMisses += 1;
+      w.taskTargetX = spot.center.x;
+      w.taskTargetY = spot.center.y;
+      w.taskDuration = RULES.stageHandsFullWasteTime;
+      w.taskTimer = w.taskDuration;
+      w.poseAnim = 'worried';
+      w.poseTimer = w.taskDuration;
+      sayLine(state, 'walkout', 1.1);
+      addFloat(state, spot.center.x, spot.y + 8, 'HANDS FULL!', '#C41E2A', 17, true);
+      state.events.push({ type: 'stage_hands_full', x: spot.center.x, y: spot.center.y });
+      return;
+    }
+    startStagePerformance(state);
   } else {
     finishTask(state, action);
     w.currentAction = null;

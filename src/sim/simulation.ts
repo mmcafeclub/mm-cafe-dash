@@ -32,6 +32,7 @@ import {
 } from './rng.ts';
 import { computeStars } from './scoring.ts';
 import { nextUid } from './state.ts';
+import { updateStageOffer, updateStagePerformance } from './stage.ts';
 import { updateTableFlourishesAndAccent, updateTablesidePrompt } from './tableside.ts';
 
 export { computeStars };
@@ -137,6 +138,8 @@ export function handleWalkout(state: GameState, x: number, y: number): boolean {
     state.tableFlourishes = [];
     state.orderDialog = null;
     state.activeHoldTarget = null;
+    state.stageOffer = null;
+    state.stagePerf = null;
     state.waitress.cleaning = null;
     state.events.push({ type: 'stage_end', flag: false, value: 0 });
     return true;
@@ -260,6 +263,13 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
     return;
   }
 
+  // Full room freeze while a valid Stage performance is underway!
+  if (state.stagePerf) {
+    updateStagePerformance(state, rawDt);
+    updateParticlesAndEffects(state, rawDt);
+    return;
+  }
+
   // Classic 6-tap prompt uses 0.25x bullet-time; Multi-Guest Order Dialog uses 0.7x gentle slow-mo!
   updateTablesidePrompt(state, rawDt);
   const speedScale = state.qaMode ? 1.5 : 1.0;
@@ -299,6 +309,8 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
     state.timeLeft = Math.max(0, lv.duration - state.elapsed);
     const prog = state.elapsed / Math.max(1, lv.duration);
 
+    updateStageOffer(state, dt);
+
     state.spawnTimer -= dt * (state.peakHourTimer > 0 ? RULES.peakHourSpawnMult : 1.0);
     if (state.spawnTimer <= 0 && state.queue.length < lv.maxQueue) {
       spawnGroup(state);
@@ -306,6 +318,8 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
     }
     if (state.timeLeft <= 0) {
       state.phase = 'closing';
+      state.stageOffer = null;
+      reconcileCurrentAction(state, false);
       state.closingLeft = state.qaMode ? 14 : RULES.closingGrace;
       state.events.push({ type: 'closing' });
       state.events.push({ type: 'banner', text: 'LAST ORDERS!' });
@@ -323,6 +337,8 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
       state.tableFlourishes = [];
       state.orderDialog = null;
       state.activeHoldTarget = null;
+      state.stageOffer = null;
+      state.stagePerf = null;
       w.cleaning = null;
       state.finalStars = computeStars(state.score, lv, true);
       state.starsReached = state.finalStars;

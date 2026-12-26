@@ -15,6 +15,7 @@ export function createGameState(
   safeInsets: SafeInsets = { top: 0, right: 0, bottom: 0, left: 0 },
   qaMode = false,
   chefsTouchMode: ChefsTouchMode = 'accent',
+  stageEnabled = true,
 ): GameState {
   const ch = CHARACTER_MAP[charId];
   const lv = LEVEL_MAP[levelId] ?? LEVEL_MAP[1];
@@ -105,6 +106,14 @@ export function createGameState(
     floorSpillsSpawnedCount: 0,
     floorSpillCooldown: 22,
 
+    stageEnabled,
+    stageOffer: null,
+    stagePerf: null,
+    stageOffersTriggered: 0,
+    stageActBag: [],
+    lastStageAct: null,
+    stageQuietTimer: 0,
+
     specialCharge: 65,
     specialTimer: 0,
 
@@ -194,6 +203,11 @@ export function createGameState(
       floorSlips: 0,
       multiGuestOrdersCompleted: 0,
       midWalkRedirects: 0,
+      stageOffersShown: 0,
+      stageShowsCompleted: 0,
+      stagePerfects: 0,
+      stageHandsFullMisses: 0,
+      stagePointsEarned: 0,
     },
     particles: [],
     confetti: [],
@@ -270,6 +284,13 @@ export function relayoutGameState(state: GameState, newLayout: VenueLayout): voi
   state.waitress.activePath = [];
   state.waitress.activePathKey = '';
 
+  if (state.stagePerf) {
+    state.waitress.x = newLayout.stageSpot.center.x;
+    state.waitress.y = newLayout.stageSpot.center.y + 38;
+    state.waitress.activePath = [];
+    state.waitress.activePathKey = '';
+  }
+
   const cur = state.waitress.currentAction;
   if (cur) {
     if (cur.type === 'pickup_food' && typeof cur.targetId === 'number') {
@@ -289,6 +310,11 @@ export function relayoutGameState(state: GameState, newLayout: VenueLayout): voi
         state.waitress.taskTargetX = newLayout.dishDrop.x + newLayout.dishDrop.w / 2;
         state.waitress.taskTargetY = newLayout.dishDrop.y + newLayout.dishDrop.h / 2;
       }
+    } else if (cur.type === 'perform_stage') {
+      cur.x = newLayout.stageSpot.stand.x;
+      cur.y = newLayout.stageSpot.stand.y;
+      state.waitress.taskTargetX = newLayout.stageSpot.center.x;
+      state.waitress.taskTargetY = newLayout.stageSpot.center.y;
     } else if (cur.type === 'clean_floor_spill' && typeof cur.targetId === 'number') {
       const sp = state.floorSpills.find((s) => s.id === cur.targetId);
       if (sp) {

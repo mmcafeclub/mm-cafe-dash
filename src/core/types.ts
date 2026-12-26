@@ -7,6 +7,10 @@ export type TableColor = 'crimson' | 'plum' | 'gold' | 'sage';
 export type DishCourse = 'main' | 'extra';
 export type SignatureFlair = 'pepper' | 'glaze' | 'garnish';
 
+export type BgmTrackId = 'bistro_morning' | 'parisian_waltz' | 'twilight_lounge' | 'grand_encore';
+export type StageActId = 'sing' | 'guitar' | 'dance_a' | 'dance_b';
+export type StageGrade = 'miss' | 'good' | 'great' | 'perfect';
+
 export type DishId =
   | 'omurice'
   | 'pancakes'
@@ -175,6 +179,10 @@ export interface LevelConfig {
   boothTableId?: number;
   cooks: number;
   allowReorders: boolean;
+  bgmTrack: BgmTrackId;
+  stageOffersMax: number;
+  stageOfferWindows: number[];
+  stageOfferDuration: number;
   peakHours: number[];
   pacing: Array<[number, number]>;
   firstArrival: number;
@@ -228,6 +236,59 @@ export interface PassWindowLayout {
   stand: { x: number; y: number };
 }
 
+export interface StageSpotLayout {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  center: { x: number; y: number };
+  stand: { x: number; y: number };
+}
+
+export interface StageOfferState {
+  id: number;
+  act: StageActId;
+  timeLeft: number;
+  duration: number;
+}
+
+export interface StageBeatSlot {
+  time: number;
+  isRest: boolean;
+  state: 'pending' | 'perfect' | 'good' | 'miss';
+}
+
+export interface StagePerformanceState {
+  id: number;
+  act: StageActId;
+  phase: 'count_in' | 'active' | 'resolve';
+  phaseElapsed: number;
+  countInDuration: number;
+  activeDuration: number;
+  resolveDuration: number;
+  lastCountNum: number;
+  isHolding: boolean;
+  holdStartTime: number | null;
+  holdEndTime: number | null;
+  holdSweetStart: number;
+  holdSweetEnd: number;
+  beats: StageBeatSlot[];
+  taps: number;
+  targetTaps: number;
+  echoDemoDuration: number;
+  echoPlayedMask: boolean[];
+  echoHits: number;
+  echoErrors: number;
+  visualPulse: number;
+  poseStep: number;
+  feedbackText: string;
+  feedbackTimer: number;
+  accuracy: number;
+  grade: StageGrade | null;
+  pointsAwarded: number;
+  heartsRestored: number;
+}
+
 export interface VenueLayout {
   stageW: number;
   stageH: number;
@@ -250,6 +311,7 @@ export interface VenueLayout {
     h: number;
     stand: { x: number; y: number };
   };
+  stageSpot: StageSpotLayout;
   floorSpillAnchors: Array<{ x: number; y: number; stand: { x: number; y: number } }>;
   spawn: { x: number; y: number };
   tables: TableConfig[];
@@ -394,6 +456,11 @@ export interface ShiftMetrics {
   floorSlips: number;
   multiGuestOrdersCompleted: number;
   midWalkRedirects: number;
+  stageOffersShown: number;
+  stageShowsCompleted: number;
+  stagePerfects: number;
+  stageHandsFullMisses: number;
+  stagePointsEarned: number;
 }
 
 export interface TableFlourish {
@@ -430,7 +497,8 @@ export type ActionType =
   | 'bus_table'
   | 'clean_table_spill'
   | 'clean_floor_spill'
-  | 'drop_dishes';
+  | 'drop_dishes'
+  | 'perform_stage';
 
 export interface ActionItem {
   uid: number;
@@ -588,6 +656,15 @@ export interface SimEvent {
     | 'countdown'
     | 'banner'
     | 'stage_end'
+    | 'stage_offer'
+    | 'stage_hands_full'
+    | 'stage_perf_start'
+    | 'stage_count_in'
+    | 'stage_hit'
+    | 'stage_hold_start'
+    | 'stage_hold_release'
+    | 'stage_resolve'
+    | 'stage_perf_end'
     | 'shake'
     | 'hitstop'
     | 'soft_deny'
@@ -670,6 +747,15 @@ export interface GameState {
   floorSpills: FloorSpill[];
   floorSpillsSpawnedCount: number;
   floorSpillCooldown: number;
+
+  // Build C: Live Performance Stage
+  stageEnabled: boolean;
+  stageOffer: StageOfferState | null;
+  stagePerf: StagePerformanceState | null;
+  stageOffersTriggered: number;
+  stageActBag: StageActId[];
+  lastStageAct: StageActId | null;
+  stageQuietTimer: number;
 
   // Character Super
   specialCharge: number;

@@ -19,7 +19,7 @@ import {
 } from './primitives.ts';
 
 export interface HitTarget {
-  type: 'kitchen_window' | 'dish_drop' | 'queue' | 'floor_spill' | 'table' | 'table_accent';
+  type: 'kitchen_window' | 'dish_drop' | 'stage_spot' | 'queue' | 'floor_spill' | 'table' | 'table_accent';
   id: number | string;
 }
 
@@ -51,6 +51,12 @@ export function hitTestScene(state: GameState, x: number, y: number): HitTarget 
   const dd = state.layout.dishDrop;
   if (x >= dd.x - 10 && x <= dd.x + dd.w + 10 && y >= dd.y - 10 && y <= dd.y + dd.h + 14) {
     return { type: 'dish_drop', id: 'dish_drop' };
+  }
+
+  // 2b. Live Performance Stage Spot
+  const st = state.layout.stageSpot;
+  if (x >= st.x - 10 && x <= st.x + st.w + 10 && y >= st.y - 10 && y <= st.y + st.h + 14) {
+    return { type: 'stage_spot', id: 'stage_spot' };
   }
 
   // 3. Queue cards
@@ -93,6 +99,7 @@ export function renderGameScene(
   rc: RenderContextState,
 ): void {
   const { stageW, stageH } = state.layout;
+  const performing = Boolean(state.stagePerf);
   ctx.save();
   ctx.clearRect(0, 0, stageW, stageH);
 
@@ -115,20 +122,25 @@ export function renderGameScene(
     ctx.strokeRect(5, 5, stageW - 10, stageH - 10);
   }
 
-  // 3. Kitchen Pass & Dish Return stations
+  // 3. Kitchen Pass, Dish Return & Live Stage Spot stations
   drawKitchenPass(ctx, state, rc);
   drawDishDrop(ctx, state, rc);
+  if (!performing) {
+    drawStageSpot(ctx, state, rc);
+  }
 
   // 4. Immediate tap selection ripples & floor spill puddles underneath actors
   drawTapRipples(ctx, state);
   drawFloorSpills(ctx, state, rc);
 
-  // 5. Depth-sorted physical floor (tables WITHOUT bubbles/hearts + waitress + walking guests)
+  // 5. Depth-sorted physical floor (tables + waitress + walking guests)
   const drawables: Array<{ y: number; draw: () => void }> = [];
   for (const t of state.tables) {
     drawables.push({ y: t.y, draw: () => drawTable(ctx, state, t, rc) });
   }
-  drawables.push({ y: state.waitress.y, draw: () => drawWaitress(ctx, state, rc) });
+  if (!performing) {
+    drawables.push({ y: state.waitress.y, draw: () => drawWaitress(ctx, state, rc) });
+  }
   drawables.sort((a, b) => a.y - b.y);
   drawables.forEach((d) => d.draw());
 
@@ -144,17 +156,21 @@ export function renderGameScene(
   // 7. Single active destination route line & crisp target marker (no action queue badges)
   drawActiveDestination(ctx, state, rc);
 
-  // 8. Flying tickets, coins, decorative particles, confetti, floating scores & skipped markers
-  drawFlyingEffects(ctx, state);
-  drawParticlesAndText(ctx, state);
-  drawSkippedMarkers(ctx, state);
-
-  // 9. Priority gameplay signals (bubbles + hearts + hold-clean bars above tables & spills)
-  drawTableSignals(ctx, state, rc);
-  drawTableAccent(ctx, state, rc);
-
-  // 10. Level 1 visual coaching arrows
-  drawFirstTimeGuide(ctx, state, rc);
+  // 8. Priority gameplay signals when not performing
+  if (!performing) {
+    drawFlyingEffects(ctx, state);
+    drawParticlesAndText(ctx, state);
+    drawSkippedMarkers(ctx, state);
+    drawTableSignals(ctx, state, rc);
+    drawTableAccent(ctx, state, rc);
+    drawFirstTimeGuide(ctx, state, rc);
+  } else {
+    // Dim the paused floor softly and spotlight the live performer at top-right Stage
+    drawStagePerformanceBackdrop(ctx, state, rc);
+    drawStageSpot(ctx, state, rc);
+    drawWaitress(ctx, state, rc);
+    drawParticlesAndText(ctx, state);
+  }
 
   // 11. Walkout hit-flash vignette
   if (state.hitFlashTimer > 0) {
@@ -347,6 +363,157 @@ function drawDishDrop(c: CanvasRenderingContext2D, state: GameState, rc: RenderC
     c.fillText('DISCARD', dd.x + dd.w - 29, dd.y + 6);
   }
 
+  c.restore();
+}
+
+function drawStageSpot(c: CanvasRenderingContext2D, state: GameState, rc: RenderContextState): void {
+  const st = state.layout.stageSpot;
+  const cx = st.center.x;
+  const cy = st.center.y;
+  const offer = state.stageOffer;
+  const perf = state.stagePerf;
+  const isHover = rc.hoverTarget?.type === 'stage_spot';
+  const handsFull = state.waitress.hands.length > 0;
+  const enabledOnShift = state.stageEnabled && state.level.stageOffersMax > 0;
+
+  c.save();
+
+  // Header label
+  c.fillStyle = offer || perf ? '#F6C95B' : enabledOnShift ? '#F4E7D6' : 'rgba(244, 231, 214, 0.58)';
+  c.font = '800 10px "Plus Jakarta Sans", system-ui, sans-serif';
+  c.textAlign = 'center';
+  c.fillText('STAGE', cx, st.y + 18);
+
+  // Dark-plum velvet deck recessed inside wood housing
+  c.fillStyle = perf ? '#4E1838' : offer ? '#441631' : '#2D1523';
+  c.strokeStyle =
+    perf || offer
+      ? (handsFull && offer ? '#C41E2A' : '#F6C95B')
+      : isHover
+        ? '#E3B04B'
+        : 'rgba(201, 168, 117, 0.45)';
+  c.lineWidth = perf ? 4.2 : offer ? 3.5 : 2;
+  drawRoundedRect(c, st.x + 12, st.y + 27, st.w - 24, st.h - 40, 14);
+  c.fill();
+  c.stroke();
+
+  // Warm floor spotlight ellipse
+  if (offer || perf) {
+    const pulse = perf ? 1 + perf.visualPulse * 0.14 : 1 + Math.sin(rc.uiClock * 7) * 0.06;
+    const grad = c.createRadialGradient(cx, cy + 16, 4, cx, cy + 16, 56 * pulse);
+    grad.addColorStop(0, perf ? 'rgba(246, 201, 91, 0.58)' : 'rgba(246, 201, 91, 0.40)');
+    grad.addColorStop(1, 'rgba(246, 201, 91, 0)');
+    c.fillStyle = grad;
+    c.beginPath();
+    c.ellipse(cx, cy + 16, 56 * pulse, 24 * pulse, 0, 0, Math.PI * 2);
+    c.fill();
+  }
+
+  // Vintage chrome microphone stand silhouette (hidden behind performer during singing act to avoid clutter)
+  if (!perf) {
+    c.strokeStyle = offer ? '#FBF4EA' : 'rgba(251, 244, 234, 0.42)';
+    c.lineWidth = 2.6;
+    c.beginPath();
+    c.moveTo(cx, cy + 30);
+    c.lineTo(cx, cy - 10);
+    c.stroke();
+    c.fillStyle = offer ? '#F6C95B' : 'rgba(251, 244, 234, 0.48)';
+    c.beginPath();
+    c.ellipse(cx, cy - 12, 6, 8.5, 0, 0, Math.PI * 2);
+    c.fill();
+    c.beginPath();
+    c.ellipse(cx, cy + 31, 13, 4.2, 0, 0, Math.PI * 2);
+    c.fill();
+  }
+
+  // Footlight marquee bulbs along bottom edge
+  const bulbCount = 5;
+  for (let i = 0; i < bulbCount; i++) {
+    const bx = st.x + 28 + ((st.w - 56) / (bulbCount - 1)) * i;
+    const by = st.y + st.h - 14;
+    const lit = Boolean(perf || (offer && (Math.floor(rc.uiClock * 5) + i) % 2 === 0));
+    c.fillStyle = lit ? '#FFF3B0' : 'rgba(201, 168, 117, 0.35)';
+    c.beginPath();
+    c.arc(bx, by, lit ? 4.2 : 3, 0, Math.PI * 2);
+    c.fill();
+  }
+
+  // Active offer countdown ring + LIVE / EMPTY HANDS callout chip
+  if (offer) {
+    const ratio = Math.max(0, Math.min(1, offer.timeLeft / Math.max(0.1, offer.duration)));
+    const ringX = st.x + st.w - 28;
+    const ringY = st.y + 42;
+    c.fillStyle = '#1C1719';
+    c.beginPath();
+    c.arc(ringX, ringY, 15, 0, Math.PI * 2);
+    c.fill();
+    c.strokeStyle = 'rgba(251, 244, 234, 0.25)';
+    c.lineWidth = 3.2;
+    c.beginPath();
+    c.arc(ringX, ringY, 11.5, 0, Math.PI * 2);
+    c.stroke();
+    c.strokeStyle = ratio < 0.3 ? '#EA7484' : '#F6C95B';
+    c.beginPath();
+    c.arc(ringX, ringY, 11.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+    c.stroke();
+    c.fillStyle = '#FBF4EA';
+    c.font = '900 10px "Plus Jakarta Sans", system-ui, sans-serif';
+    c.fillText('♪', ringX, ringY + 3.5);
+
+    // Chip badge floating above stage lip
+    const warn = handsFull;
+    c.fillStyle = warn ? '#C41E2A' : '#F6C95B';
+    c.strokeStyle = '#1C1719';
+    c.lineWidth = 2.4;
+    const chipW = warn ? 106 : 82;
+    const bounce = Math.sin(rc.uiClock * 7) * 2.5;
+    drawRoundedRect(c, cx - chipW / 2, st.y - 16 + bounce, chipW, 24, 11);
+    c.fill();
+    c.stroke();
+    c.fillStyle = warn ? '#FFFFFF' : '#1C1719';
+    c.font = '900 11px "Plus Jakarta Sans", system-ui, sans-serif';
+    c.fillText(warn ? 'EMPTY HANDS' : '♪ LIVE SHOW!', cx, st.y + bounce);
+  }
+
+  c.restore();
+}
+
+function drawStagePerformanceBackdrop(c: CanvasRenderingContext2D, state: GameState, rc: RenderContextState): void {
+  const { stageW, stageH, stageSpot } = state.layout;
+  const cx = stageSpot.center.x;
+  const cy = stageSpot.center.y + 8;
+  const pulse = state.stagePerf?.visualPulse ?? 0;
+
+  c.save();
+  // Soft room dim keeping the whole floor readable while spotlighting the Stage
+  c.fillStyle = 'rgba(20, 12, 24, 0.42)';
+  c.fillRect(0, 0, stageW, stageH);
+
+  // Diagonal warm theatre beam from ceiling to Stage spot
+  const grad = c.createLinearGradient(cx - 24, 0, cx, cy + 70);
+  grad.addColorStop(0, `rgba(255, 240, 190, ${0.42 + pulse * 0.16})`);
+  grad.addColorStop(0.75, `rgba(246, 201, 91, ${0.24 + pulse * 0.14})`);
+  grad.addColorStop(1, 'rgba(246, 201, 91, 0)');
+  c.fillStyle = grad;
+  c.beginPath();
+  c.moveTo(cx - 56, 0);
+  c.lineTo(cx + 56, 0);
+  c.lineTo(cx + 128, cy + 88);
+  c.lineTo(cx - 128, cy + 88);
+  c.closePath();
+  c.fill();
+
+  // Floating decorative musical sparkles around the stage corner
+  const notes = ['♪', '♫', '✦'];
+  c.font = '900 18px "Plus Jakarta Sans", system-ui, sans-serif';
+  c.textAlign = 'center';
+  for (let i = 0; i < 4; i++) {
+    const t = rc.uiClock * 2.2 + i * 1.55;
+    const nx = cx + Math.cos(t) * (76 + (i % 2) * 18);
+    const ny = cy - 18 + Math.sin(t * 1.4) * 26 - (pulse * 8);
+    c.fillStyle = i % 2 === 0 ? '#F6C95B' : '#EA7484';
+    c.fillText(notes[i % notes.length], nx, ny);
+  }
   c.restore();
 }
 
@@ -1172,11 +1339,13 @@ function drawActiveDestination(c: CanvasRenderingContext2D, state: GameState, rc
   // Single crisp pulsing target ring (zero numbered queue badges!)
   const ringScale = 1 + Math.sin(rc.uiClock * 9) * 0.08;
   c.strokeStyle =
-    act.type === 'clean_table_spill' || act.type === 'clean_floor_spill'
-      ? '#D49A24'
-      : act.type === 'bus_table'
-        ? '#4F8A6E'
-        : '#C41E2A';
+    act.type === 'perform_stage'
+      ? '#F6C95B'
+      : act.type === 'clean_table_spill' || act.type === 'clean_floor_spill'
+        ? '#D49A24'
+        : act.type === 'bus_table'
+          ? '#4F8A6E'
+          : '#C41E2A';
   c.lineWidth = 3.2;
   c.beginPath();
   c.ellipse(act.x, act.y - 2, 19 * ringScale, 8 * ringScale, 0, 0, Math.PI * 2);
@@ -1273,10 +1442,90 @@ function drawCleaningFx(
   c.restore();
 }
 
+function drawStageProps(
+  c: CanvasRenderingContext2D,
+  act: NonNullable<GameState['stagePerf']>['act'],
+  phaseElapsed: number,
+  visualPulse: number,
+  isHolding: boolean,
+): void {
+  c.save();
+  if (act === 'sing') {
+    // Spotlight vocal mic stand slightly right in front of performer
+    c.strokeStyle = '#FBF4EA';
+    c.lineWidth = 2.8;
+    c.beginPath();
+    c.moveTo(22, 0);
+    c.lineTo(18, -50);
+    c.stroke();
+    c.fillStyle = '#F6C95B';
+    c.strokeStyle = '#1C1719';
+    c.lineWidth = 1.6;
+    c.beginPath();
+    c.ellipse(18, -52, 5.5, 7.5, -0.15, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.fillStyle = '#1C1719';
+    c.beginPath();
+    c.ellipse(22, 1, 11, 3.6, 0, 0, Math.PI * 2);
+    c.fill();
+    if (isHolding) {
+      const r = 12 + (phaseElapsed * 42) % 24;
+      c.strokeStyle = 'rgba(246, 201, 91, 0.72)';
+      c.lineWidth = 2.4;
+      c.beginPath();
+      c.arc(18, -54, r, 0, Math.PI * 2);
+      c.stroke();
+    }
+  } else if (act === 'guitar') {
+    // Warm honey-burst acoustic guitar + chord burst ring
+    c.save();
+    c.translate(0, -34);
+    c.rotate(-0.42 + visualPulse * 0.14);
+    c.strokeStyle = '#3D2212';
+    c.lineWidth = 4.5;
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.lineTo(34, -2);
+    c.stroke();
+    c.fillStyle = '#C97B2E';
+    c.strokeStyle = '#1C1719';
+    c.lineWidth = 2;
+    c.beginPath();
+    c.ellipse(-9, 2, 14, 10.5, 0, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.beginPath();
+    c.ellipse(5, 1, 9.5, 8.5, 0, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.fillStyle = '#2B160C';
+    c.beginPath();
+    c.arc(1, 2, 4, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+    if (visualPulse > 0.08) {
+      c.strokeStyle = `rgba(246, 201, 91, ${visualPulse * 0.85})`;
+      c.lineWidth = 3;
+      c.beginPath();
+      c.arc(0, -38, 30 + (1 - visualPulse) * 28, 0, Math.PI * 2);
+      c.stroke();
+    }
+  } else if (visualPulse > 0.08) {
+    c.strokeStyle = act === 'dance_a' ? `rgba(234, 116, 132, ${visualPulse * 0.8})` : `rgba(246, 201, 91, ${visualPulse * 0.8})`;
+    c.lineWidth = 3;
+    c.beginPath();
+    c.ellipse(0, -4, 34 + (1 - visualPulse) * 28, 13 + (1 - visualPulse) * 10, 0, 0, Math.PI * 2);
+    c.stroke();
+  }
+  c.restore();
+}
+
 function drawWaitress(c: CanvasRenderingContext2D, state: GameState, rc: RenderContextState): void {
   const w = state.waitress;
   const ch = state.character;
-  const drawH = 122;
+  const perf = state.stagePerf;
+  const drawH = perf ? 108 : 122;
   const specialActive = state.specialTimer > 0;
   const feverActive = state.feverTimer > 0;
 
@@ -1287,8 +1536,39 @@ function drawWaitress(c: CanvasRenderingContext2D, state: GameState, rc: RenderC
   let transform: CharacterDrawTransform | undefined;
   let hideHandIndex = -1;
 
-  // Slip stumble takes highest visual priority while moving across a puddle
-  if (w.slipTimer > 0 && w.moving) {
+  // Live Stage Performance choreography takes top priority
+  if (perf) {
+    if (perf.phase === 'resolve') {
+      animName = perf.grade === 'miss' ? 'stage_oops' : 'cheer';
+      bob = perf.grade === 'miss' ? 0 : Math.abs(Math.sin(rc.uiClock * 10)) * -7;
+      transform = perf.grade === 'miss' ? { leanRad: 0.08 } : { scaleX: 1.05, scaleY: 1.05 };
+    } else if (perf.act === 'sing') {
+      animName = perf.isHolding ? 'cheer' : 'idle_front';
+      const sway = Math.sin(rc.uiClock * (perf.isHolding ? 6.5 : 3.2));
+      bob = perf.isHolding ? Math.abs(sway) * -4.5 : sway * -1.5;
+      transform = rc.reducedShake ? undefined : { leanRad: sway * 0.06, scaleY: perf.isHolding ? 1.04 : 1.0 };
+    } else if (perf.act === 'guitar') {
+      animName = 'stage_guitar';
+      const rock = Math.sin(rc.uiClock * 8.5);
+      bob = Math.abs(rock) * -3.5 - perf.visualPulse * 5;
+      flipX = false;
+      transform = rc.reducedShake ? undefined : { leanRad: -0.06 + rock * 0.06 + perf.visualPulse * 0.08 };
+    } else if (perf.act === 'dance_a') {
+      const step = perf.poseStep % 4;
+      animName = step === 0 ? 'stage_dance_a' : step === 1 ? 'stage_dance_b' : step === 2 ? 'stage_dance_a' : 'cheer';
+      flipX = step === 2;
+      bob = Math.abs(Math.sin(rc.uiClock * 10)) * -3 - perf.visualPulse * 12;
+      transform = rc.reducedShake
+        ? undefined
+        : { leanRad: (step % 2 === 0 ? -1 : 1) * 0.09, scaleX: 1 + perf.visualPulse * 0.07, scaleY: 1 - perf.visualPulse * 0.05 };
+    } else {
+      animName = w.poseAnim === 'stage_oops' ? 'stage_oops' : 'stage_dance_b';
+      flipX = perf.poseStep % 2 === 1;
+      bob = -perf.visualPulse * 9;
+      transform = rc.reducedShake ? undefined : { leanRad: Math.sin(rc.uiClock * 6) * 0.05 + (flipX ? 0.06 : -0.06) };
+    }
+  } else if (w.slipTimer > 0 && w.moving) {
+    // Slip stumble takes highest visual priority while moving across a puddle
     animName = 'worried';
     flipX = w.flipX;
     const wob = Math.sin(rc.uiClock * 28);
@@ -1359,6 +1639,10 @@ function drawWaitress(c: CanvasRenderingContext2D, state: GameState, rc: RenderC
         animName = 'reach';
         transform = { scaleX: 1.02, scaleY: 0.97 };
         break;
+      case 'perform_stage':
+        animName = 'worried';
+        transform = { leanRad: Math.sin(p * Math.PI * 5) * 0.1 };
+        break;
     }
     flipX = getPoseFlipX(animName, w.x, w.taskTargetX);
   } else if (w.poseAnim && w.poseTimer > 0) {
@@ -1383,23 +1667,25 @@ function drawWaitress(c: CanvasRenderingContext2D, state: GameState, rc: RenderC
 
   c.fillStyle = 'rgba(28, 23, 25, 0.2)';
   c.beginPath();
-  c.ellipse(0, -2, 24, 8, 0, 0, Math.PI * 2);
+  c.ellipse(0, -2, perf ? 28 : 24, perf ? 9 : 8, 0, 0, Math.PI * 2);
   c.fill();
 
   drawCharacterFrame(c, ch.id, animName, frameIdx, 0, bob, drawH, flipX, transform);
 
-  if (w.cleaning) {
+  if (perf) {
+    drawStageProps(c, perf.act, perf.phaseElapsed, perf.visualPulse, perf.isHolding);
+  } else if (w.cleaning) {
     const dir = w.taskTargetX < w.x - 4 ? -1 : 1;
     drawCleaningFx(c, ch.id, w.cleaning.animPhase, w.cleaning.active, dir);
   }
 
-  if (w.hands.length > 0 && animName !== 'walk_n') {
+  if (!perf && w.hands.length > 0 && animName !== 'walk_n') {
     const ox = animName === 'serve' ? 0 : w.dir.includes('E') ? 26 : w.dir.includes('W') ? -26 : 22;
     const oy = animName === 'serve' ? -56 : -62;
     drawHeldTray(c, w.hands, ox, oy, 0.96, bob, hideHandIndex);
   }
 
-  if (w.taskTimer > 0 && w.taskDuration > 0) {
+  if (!perf && w.taskTimer > 0 && w.taskDuration > 0) {
     const ratio = 1 - w.taskTimer / w.taskDuration;
     c.fillStyle = '#FBF4EA';
     c.strokeStyle = '#1C1719';

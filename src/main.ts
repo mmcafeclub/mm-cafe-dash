@@ -27,6 +27,8 @@ import type {
   GameState,
   SeenTips,
   SignatureFlair,
+  StageActId,
+  StageGrade,
 } from './core/types.ts';
 import { computeVenueLayout } from './core/venue.ts';
 import { drawCharacterFrame, preloadAllAssets } from './render/assets.ts';
@@ -47,6 +49,7 @@ import {
   handleDishDropTap,
   handleFloorSpillTap,
   handlePassWindowTap,
+  handleStageTap,
   handleTableTap,
   handleTraySlotTap,
   seatGroupAtTable,
@@ -57,6 +60,7 @@ import {
 import { buildContextualCoachingTip } from './sim/coaching.ts';
 import { getComboTierInfo } from './sim/combo.ts';
 import { updateSimulation } from './sim/simulation.ts';
+import { ACT_META, stageInputDown, stageInputUp } from './sim/stage.ts';
 import { createGameState, relayoutGameState } from './sim/state.ts';
 import { tapTableAccent, tapTablesidePrompt } from './sim/tableside.ts';
 import {
@@ -73,6 +77,7 @@ const QA_MODE = params.get('qa') === '1';
 const UNLOCK_ALL = QA_MODE || params.get('unlockAll') === '1';
 const DIRECT_LEVEL = params.get('level') ? Number(params.get('level')) : null;
 const EMBED_MODE = params.get('embed') === '1';
+const STAGE_ENABLED = params.get('stage') !== '0';
 const TOUCH_PARAM = params.get('touch');
 
 function postToParent(type: string, payload?: Record<string, unknown>): void {
@@ -181,6 +186,17 @@ const dom = {
   superOrbIcon: el('super-orb-icon'),
   superOrbPct: el('super-orb-pct'),
 
+  // Live Stage Performance Overlay
+  stagePerfOverlay: el('stage-perf-overlay'),
+  spCard: el('sp-card'),
+  spKicker: el('sp-kicker'),
+  spTitle: el('sp-title'),
+  spSub: el('sp-sub'),
+  spVisual: el('sp-visual'),
+  spGrade: el('sp-grade'),
+  btnSpAction: el<HTMLButtonElement>('btn-sp-action'),
+  spTimerFill: el('sp-timer-fill'),
+
   // Floating Multi-Guest Order Dialog
   orderDialog: el('order-dialog'),
   orderDialogTitle: el('order-dialog-title'),
@@ -287,6 +303,7 @@ let pointerMovedEnough = false;
 let queueWasAlreadySelected = false;
 let holdPointerId: number | null = null;
 let holdOrigin = { x: 0, y: 0 };
+let spPointerId: number | null = null;
 
 const seenTips: SeenTips = {
   seat: false,
@@ -314,6 +331,7 @@ let lastScoreStr = '';
 let lastTimerStr = '';
 let lastTsDishId = '';
 let lastTsTaps = -1;
+let lastSpKey = '';
 
 /* ========================================================================= */
 /* Viewport Adaptation & Portrait Guard                                      */
@@ -404,11 +422,15 @@ function showScreen(name: ScreenName): void {
   dom.overlayPause.classList.add('hidden');
   dom.overlayResults.classList.add('hidden');
   dom.tsOverlay.classList.add('hidden');
+  dom.stagePerfOverlay.classList.add('hidden');
   dom.orderDialog.classList.add('hidden');
   dom.preshiftPill.classList.add('hidden');
   dom.coachPill.classList.add('hidden');
   if (name === 'stages') buildStageMap();
-  if (name !== 'play') sound.stopBgm();
+  if (name !== 'play') {
+    sound.stopPerformanceMusic(false);
+    sound.stopBgm();
+  }
 }
 
 /* ========================================================================= */
@@ -661,6 +683,8 @@ function launchStage(levelId: number): void {
   lastTimerStr = '';
   lastTsDishId = '';
   lastTsTaps = -1;
+  lastSpKey = '';
+  spPointerId = null;
 
   gameState = createGameState(
     levelId,
@@ -669,6 +693,7 @@ function launchStage(levelId: number): void {
     viewport.safeInsets,
     QA_MODE,
     getActiveTouchMode(),
+    STAGE_ENABLED,
   );
   const ch = gameState.character;
   const lv = gameState.level;
@@ -690,7 +715,8 @@ function launchStage(levelId: number): void {
   showScreen('play');
   dom.preshiftPill.classList.remove('hidden');
   updateHUD(true);
-  sound.startBgm(114 + Math.min(18, (lv.id - 1) * 2.2));
+  sound.stopPerformanceMusic(false);
+  sound.startBgm(114 + Math.min(18, (lv.id - 1) * 2.2), lv.bgmTrack);
 }
 
 function drainEvents(): void {
@@ -759,6 +785,45 @@ function drainEvents(): void {
         break;
       case 'iris_charm_tip':
         sound.irisCharmTip();
+        break;
+      case 'stage_offer':
+        sound.stageOffer();
+        break;
+      case 'stage_hands_full':
+        sound.stageHandsFull();
+        break;
+      case 'stage_perf_start':
+        sound.startPerformanceMusic((ev.text as StageActId) ?? 'sing');
+        break;
+      case 'stage_count_in':
+        sound.stageCountIn(Boolean(ev.flag));
+        break;
+      case 'stage_hold_start':
+        sound.stageHoldStart();
+        break;
+      case 'stage_hold_release':
+        sound.stageHoldRelease((ev.text as StageGrade) ?? 'miss');
+        break;
+      case 'stage_hit':
+        if (ev.text === 'echo_cue') {
+          sound.stageEchoCue(ev.level ?? 0, Boolean(ev.flag));
+        } else if (ev.text === 'guitar') {
+          sound.stageGuitarStrum(ev.level ?? 0, ev.value === 2 ? 'perfect' : ev.value === 1 ? 'good' : 'miss');
+        } else if (ev.text === 'dance_a') {
+          sound.stageDanceStep(ev.value ?? 1, false);
+        } else if (ev.text === 'dance_b') {
+          sound.stageDanceStep((ev.level ?? 0) + 1, (ev.value ?? 0) < 0);
+        }
+        dom.spCard.classList.remove('pulse');
+        void dom.spCard.offsetWidth;
+        dom.spCard.classList.add('pulse');
+        break;
+      case 'stage_resolve':
+        sound.stageApplause((ev.text as StageGrade) ?? 'miss');
+        break;
+      case 'stage_perf_end':
+        spPointerId = null;
+        sound.stopPerformanceMusic(true);
         break;
       case 'closing':
         sound.closing();
@@ -870,6 +935,120 @@ function syncOrderDialog(): void {
   }
 }
 
+function syncStageOverlay(): void {
+  const p = gameState?.stagePerf;
+  if (!p) {
+    if (lastSpKey !== '') {
+      lastSpKey = '';
+      dom.stagePerfOverlay.classList.add('hidden');
+      dom.btnSpAction.classList.remove('holding');
+    }
+    return;
+  }
+
+  dom.stagePerfOverlay.classList.remove('hidden');
+  const meta = ACT_META[p.act];
+  const phaseKey = `${p.id}:${p.phase}`;
+
+  if (phaseKey !== lastSpKey) {
+    lastSpKey = phaseKey;
+    dom.spKicker.textContent = `LIVE STAGE ♪ · ${meta.kicker}`;
+    dom.spTitle.textContent = meta.title;
+    dom.spSub.textContent = meta.sub;
+    dom.btnSpAction.textContent = meta.actionLabel;
+    dom.spGrade.classList.add('hidden');
+
+    if (p.phase === 'count_in') {
+      dom.spVisual.innerHTML = '<div id="sp-count-big" class="sp-count-big">3</div>';
+      dom.btnSpAction.disabled = true;
+    } else if (p.phase === 'active') {
+      dom.btnSpAction.disabled = false;
+      if (p.act === 'sing') {
+        dom.spVisual.innerHTML =
+          '<div class="sp-sing-track"><div class="sp-sing-sweet"></div><div id="sp-sing-bar" class="sp-sing-bar"></div><div id="sp-sing-head" class="sp-sing-head"></div></div>';
+      } else if (p.act === 'guitar') {
+        dom.spVisual.innerHTML =
+          `<div class="sp-beat-lane"><div class="sp-beat-hitline"></div>${p.beats.map((_, i) => `<div class="sp-beat-marker" id="sp-beat-${i}">♪</div>`).join('')}</div>`;
+      } else if (p.act === 'dance_a') {
+        dom.spVisual.innerHTML =
+          `<div class="sp-dance-wrap"><div class="sp-dance-pips">${Array.from({ length: p.targetTaps }, (_, i) => `<span class="sp-dance-pip" id="sp-dp-${i}"></span>`).join('')}</div><span id="sp-dance-count" class="sp-dance-count">0 / ${p.targetTaps}</span></div>`;
+      } else {
+        dom.spVisual.innerHTML =
+          `<div class="sp-echo-row">${p.beats.map((b, i) => `<div class="sp-echo-pad${b.isRest ? ' rest' : ''}" id="sp-ep-${i}">${b.isRest ? 'PAUSE' : `BEAT ${i + 1}`}</div>`).join('')}</div>`;
+      }
+    } else {
+      dom.btnSpAction.disabled = true;
+      dom.btnSpAction.classList.remove('holding');
+      dom.spVisual.innerHTML = `<div class="sp-count-big">${p.heartsRestored > 0 ? `+${p.heartsRestored}♥` : '♪'}</div>`;
+      dom.spGrade.textContent = p.pointsAwarded > 0 ? `${p.feedbackText} +${p.pointsAwarded}` : p.feedbackText;
+      dom.spGrade.className = `sp-grade ${p.grade ?? 'miss'}`;
+    }
+  }
+
+  dom.btnSpAction.classList.toggle('holding', p.isHolding);
+
+  if (p.phase === 'count_in') {
+    const rem = Math.max(0, p.countInDuration - p.phaseElapsed);
+    const num = Math.max(1, Math.ceil((rem / Math.max(0.01, p.countInDuration)) * 3));
+    const elCount = document.getElementById('sp-count-big');
+    if (elCount) elCount.textContent = String(num);
+    dom.spTimerFill.style.width = `${Math.max(0, Math.min(100, (rem / Math.max(0.1, p.countInDuration)) * 100))}%`;
+    return;
+  }
+
+  if (p.phase === 'resolve') {
+    const rem = Math.max(0, p.resolveDuration - p.phaseElapsed);
+    dom.spTimerFill.style.width = `${Math.max(0, Math.min(100, (rem / Math.max(0.1, p.resolveDuration)) * 100))}%`;
+    return;
+  }
+
+  // Active phase visual updates
+  const remFrac = Math.max(0, Math.min(1, 1 - p.phaseElapsed / Math.max(0.1, p.activeDuration)));
+  dom.spTimerFill.style.width = `${remFrac * 100}%`;
+
+  if (p.act === 'sing') {
+    const headFrac = Math.max(0, Math.min(1, p.phaseElapsed / Math.max(0.1, p.activeDuration)));
+    const head = document.getElementById('sp-sing-head');
+    const bar = document.getElementById('sp-sing-bar');
+    if (head) head.style.left = `${headFrac * 100}%`;
+    if (bar) {
+      const start = p.holdStartTime ?? p.phaseElapsed;
+      const startFrac = p.holdStartTime !== null ? start / Math.max(0.1, p.activeDuration) : headFrac;
+      const endFrac = p.holdEndTime !== null ? p.holdEndTime / Math.max(0.1, p.activeDuration) : headFrac;
+      bar.style.left = `${startFrac * 100}%`;
+      bar.style.width = `${Math.max(0, (endFrac - startFrac) * 100)}%`;
+    }
+    dom.spSub.textContent = p.isHolding ? 'Release inside the gold zone!' : meta.sub;
+  } else if (p.act === 'guitar') {
+    p.beats.forEach((b, i) => {
+      const node = document.getElementById(`sp-beat-${i}`);
+      if (!node) return;
+      const dt = b.time - p.phaseElapsed;
+      const xPct = 22 + dt * 52;
+      node.style.left = `${xPct}%`;
+      node.style.opacity = xPct < -6 || xPct > 106 ? '0' : '1';
+      node.className = `sp-beat-marker${b.state !== 'pending' ? ` ${b.state}` : ''}`;
+    });
+  } else if (p.act === 'dance_a') {
+    for (let i = 0; i < p.targetTaps; i++) {
+      const pip = document.getElementById(`sp-dp-${i}`);
+      if (pip) pip.classList.toggle('on', i < p.taps);
+    }
+    const cnt = document.getElementById('sp-dance-count');
+    if (cnt) cnt.textContent = `${p.taps} / ${p.targetTaps}${p.taps >= p.targetTaps ? ' · ENCORE!' : ''}`;
+  } else {
+    const inDemo = p.phaseElapsed < p.echoDemoDuration;
+    dom.spSub.textContent = inDemo ? 'Watch the 4-beat cue…' : 'YOUR TURN! Skip the PAUSE beat!';
+    dom.btnSpAction.disabled = inDemo && p.phaseElapsed < p.echoDemoDuration - 0.18;
+    p.beats.forEach((b, i) => {
+      const pad = document.getElementById(`sp-ep-${i}`);
+      if (!pad) return;
+      const demoLit = inDemo && p.phaseElapsed >= b.time && p.phaseElapsed <= b.time + 0.34;
+      pad.className = `sp-echo-pad${b.isRest ? ' rest' : ''}${demoLit ? ' demo' : ''}${b.state !== 'pending' ? ` ${b.state}` : ''}`;
+    });
+  }
+}
+
 function updateHUD(force = false): void {
   if (!gameState) return;
   const lv = gameState.level;
@@ -923,10 +1102,12 @@ function updateHUD(force = false): void {
     : gameState.feverCharge;
   dom.hudFeverFill.style.width = `${Math.max(0, Math.min(100, feverPct))}%`;
 
-  sound.setBgmEnergy(
-    114 + Math.min(18, (lv.id - 1) * 2) + (gameState.timeLeft < 20 || gameState.peakHourTimer > 0 ? 12 : 0),
-    feverOn,
-  );
+  if (!gameState.stagePerf) {
+    sound.setBgmEnergy(
+      114 + Math.min(18, (lv.id - 1) * 2) + (gameState.timeLeft < 20 || gameState.peakHourTimer > 0 ? 12 : 0),
+      feverOn,
+    );
+  }
 
   const heartsSig = String(gameState.reputation);
   if (force || heartsSig !== lastHeartsSig) {
@@ -959,8 +1140,9 @@ function updateHUD(force = false): void {
     }
   }
 
-  // Floating Multi-Guest Order Dialog
+  // Floating Multi-Guest Order Dialog & Live Stage Performance Overlay
   syncOrderDialog();
+  syncStageOverlay();
 
   // Level 1 non-blocking coaching pill (hold-to-clean & multi-guest orders)
   if (
@@ -1045,8 +1227,10 @@ function pauseGame(): void {
     draggingQueueId = null;
     pointerMovedEnough = false;
     queueWasAlreadySelected = false;
+    spPointerId = null;
     gameState.prevPhase = gameState.phase;
     gameState.phase = 'paused';
+    sound.pauseMusic();
     dom.overlayPause.classList.remove('hidden');
   }
 }
@@ -1055,6 +1239,7 @@ function resumeGame(): void {
   if (!gameState || activeScreen !== 'play' || gameState.phase !== 'paused') return;
   if (viewport.isPortrait) return;
   gameState.phase = gameState.prevPhase ?? 'playing';
+  sound.resumeMusic();
   dom.overlayPause.classList.add('hidden');
 }
 
@@ -1066,9 +1251,11 @@ function togglePause(): void {
 
 function openResults(cleared: boolean, stars: number): void {
   if (!gameState) return;
+  sound.stopPerformanceMusic(false);
   sound.stopBgm();
   releaseActiveHold();
   dom.tsOverlay.classList.add('hidden');
+  dom.stagePerfOverlay.classList.add('hidden');
   dom.orderDialog.classList.add('hidden');
   dom.preshiftPill.classList.add('hidden');
   dom.coachPill.classList.add('hidden');
@@ -1247,7 +1434,7 @@ function getCanvasCoords(ev: PointerEvent): { x: number; y: number } {
 dom.canvas.addEventListener('pointerdown', (ev) => {
   if (ev.button === 2 || !gameState) return;
   if (gameState.phase !== 'playing' && gameState.phase !== 'closing') return;
-  if (gameState.tablesidePrompt) return;
+  if (gameState.tablesidePrompt || gameState.stagePerf) return;
   sound.unlock();
 
   // Tapping outside the floating order dialog closes it and immediately processes the new tap!
@@ -1310,6 +1497,9 @@ dom.canvas.addEventListener('pointerdown', (ev) => {
   } else if (hit?.type === 'dish_drop') {
     gameState.selectedQueueId = null;
     handleDishDropTap(gameState);
+  } else if (hit?.type === 'stage_spot') {
+    gameState.selectedQueueId = null;
+    handleStageTap(gameState);
   } else {
     gameState.selectedQueueId = null;
   }
@@ -1369,6 +1559,7 @@ dom.canvas.addEventListener('lostpointercapture', (ev) => {
 
 window.addEventListener('blur', () => {
   releaseActiveHold();
+  releaseSpHold();
   draggingQueueId = null;
   pointerMovedEnough = false;
   queueWasAlreadySelected = false;
@@ -1417,6 +1608,7 @@ dom.screenIntro.addEventListener('click', (ev) => {
 });
 
 function exitToLounge(): void {
+  sound.stopPerformanceMusic(false);
   sound.stopBgm();
   if (gameState && (gameState.phase === 'playing' || gameState.phase === 'closing' || gameState.phase === 'countdown')) {
     pauseGame();
@@ -1547,6 +1739,34 @@ dom.tsOverlay.addEventListener('pointerdown', (ev) => {
   drainEvents();
 });
 
+const isActiveShiftPhase = (): boolean =>
+  Boolean(gameState && (gameState.phase === 'playing' || gameState.phase === 'closing'));
+
+const releaseSpHold = (pointerId?: number): void => {
+  if (pointerId !== undefined && spPointerId !== null && pointerId !== spPointerId) return;
+  spPointerId = null;
+  if (gameState?.stagePerf && isActiveShiftPhase()) {
+    stageInputUp(gameState);
+    drainEvents();
+  }
+};
+
+dom.btnSpAction.addEventListener('pointerdown', (ev) => {
+  ev.stopPropagation();
+  if (!gameState?.stagePerf || !isActiveShiftPhase()) return;
+  sound.unlock();
+  spPointerId = ev.pointerId;
+  try { dom.btnSpAction.setPointerCapture(ev.pointerId); } catch {}
+  stageInputDown(gameState);
+  drainEvents();
+});
+dom.btnSpAction.addEventListener('pointerup', (ev) => {
+  ev.stopPropagation();
+  releaseSpHold(ev.pointerId);
+});
+dom.btnSpAction.addEventListener('pointercancel', (ev) => releaseSpHold(ev.pointerId));
+dom.btnSpAction.addEventListener('lostpointercapture', (ev) => releaseSpHold(ev.pointerId));
+
 dom.btnNextStage.addEventListener('click', () => launchStage(Math.min(LEVELS.length, selectedLevelId + 1)));
 dom.btnResRetry.addEventListener('click', () => launchStage(selectedLevelId));
 dom.btnResStages.addEventListener('click', () => showScreen('stages'));
@@ -1583,12 +1803,26 @@ window.addEventListener('keydown', (ev) => {
     ev.preventDefault();
     if (activeScreen === 'intro' && assetsReady) {
       dom.btnTapStart.click();
-    } else if (activeScreen === 'play' && gameState) {
-      if (gameState.tablesidePrompt) tapTablesidePrompt(gameState);
-      else if (gameState.specialCharge >= 100 && gameState.specialTimer <= 0) triggerSuper(gameState);
-      else if (gameState.tableAccent) tapTableAccent(gameState);
-      else triggerSuper(gameState);
-      drainEvents();
+    } else if (activeScreen === 'play' && gameState && isActiveShiftPhase()) {
+      if (gameState.stagePerf) {
+        if (!ev.repeat) {
+          sound.unlock();
+          stageInputDown(gameState);
+          drainEvents();
+        }
+      } else if (gameState.tablesidePrompt) {
+        tapTablesidePrompt(gameState);
+        drainEvents();
+      } else if (gameState.specialCharge >= 100 && gameState.specialTimer <= 0) {
+        triggerSuper(gameState);
+        drainEvents();
+      } else if (gameState.tableAccent) {
+        tapTableAccent(gameState);
+        drainEvents();
+      } else {
+        triggerSuper(gameState);
+        drainEvents();
+      }
     }
   } else if (ev.code === 'Escape') {
     if (gameState?.orderDialog) {
@@ -1600,6 +1834,13 @@ window.addEventListener('keydown', (ev) => {
     } else if (activeScreen === 'play') {
       togglePause();
     }
+  }
+});
+
+window.addEventListener('keyup', (ev) => {
+  if (ev.code === 'Space' && activeScreen === 'play' && gameState?.stagePerf && isActiveShiftPhase()) {
+    stageInputUp(gameState);
+    drainEvents();
   }
 });
 

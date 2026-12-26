@@ -9,9 +9,35 @@ import { drawRoundedRect } from './primitives.ts';
 
 let cacheCanvas: HTMLCanvasElement | null = null;
 let cacheKey = '';
+let loadedBackdropUrl = '';
+let loadedBackdropImg: HTMLImageElement | null = null;
+let loadingBackdropUrl = '';
 
 export function invalidateEnvironmentCache(): void {
   cacheKey = '';
+}
+
+function ensureBackdropImage(url: string | undefined): HTMLImageElement | null {
+  if (!url) return null;
+  if (loadedBackdropUrl === url && loadedBackdropImg) return loadedBackdropImg;
+  if (loadingBackdropUrl !== url && typeof Image !== 'undefined') {
+    loadingBackdropUrl = url;
+    const img = new Image();
+    img.onload = () => {
+      if (loadingBackdropUrl === url) {
+        loadedBackdropUrl = url;
+        loadedBackdropImg = img;
+        invalidateEnvironmentCache();
+      }
+    };
+    img.onerror = () => {
+      if (loadingBackdropUrl === url) {
+        loadingBackdropUrl = '';
+      }
+    };
+    img.src = url;
+  }
+  return null;
 }
 
 export function drawCachedEnvironment(
@@ -19,7 +45,9 @@ export function drawCachedEnvironment(
   layout: VenueLayout,
   dpr: number,
 ): void {
-  const key = `${layout.stageW}|${layout.stageH}|${layout.floor.x}|${layout.floor.y}|${layout.queueZone.x}|${layout.kitchen.x}|${layout.hasBooth}|${dpr}`;
+  const backdrop = ensureBackdropImage(layout.backdropImage);
+  const bgKey = backdrop ? loadedBackdropUrl : '';
+  const key = `${layout.stageW}|${layout.stageH}|${layout.floor.x}|${layout.floor.y}|${layout.queueZone.x}|${layout.kitchen.x}|${layout.stageSpot.x}|${layout.hasBooth}|${bgKey}|${dpr}`;
 
   if (!cacheCanvas || cacheKey !== key) {
     cacheCanvas = document.createElement('canvas');
@@ -28,7 +56,7 @@ export function drawCachedEnvironment(
     const ec = cacheCanvas.getContext('2d');
     if (ec) {
       ec.setTransform(dpr, 0, 0, dpr, 0, 0);
-      paintEnvironment(ec, layout);
+      paintEnvironment(ec, layout, backdrop);
     }
     cacheKey = key;
   }
@@ -36,7 +64,7 @@ export function drawCachedEnvironment(
   ctx.drawImage(cacheCanvas, 0, 0, layout.stageW, layout.stageH);
 }
 
-function paintEnvironment(c: CanvasRenderingContext2D, layout: VenueLayout): void {
+function paintEnvironment(c: CanvasRenderingContext2D, layout: VenueLayout, backdrop: HTMLImageElement | null): void {
   const f = layout.floor;
 
   // Outer warm espresso surround framing the dining room
@@ -49,20 +77,25 @@ function paintEnvironment(c: CanvasRenderingContext2D, layout: VenueLayout): voi
   // Subtle brass outer trim border
   c.save();
   drawRoundedRect(c, f.x, f.y, f.w, f.h, 20);
-  const floorGrad = c.createRadialGradient(
-    f.x + f.w * 0.52,
-    f.y + f.h * 0.44,
-    80,
-    f.x + f.w * 0.5,
-    f.y + f.h * 0.5,
-    f.w * 0.72,
-  );
-  floorGrad.addColorStop(0, '#FAF4EB');
-  floorGrad.addColorStop(0.75, '#F2E7D8');
-  floorGrad.addColorStop(1, '#E6D6C2');
-  c.fillStyle = floorGrad;
-  c.fill();
-  c.clip();
+  if (backdrop) {
+    c.clip();
+    c.drawImage(backdrop, f.x, f.y, f.w, f.h);
+  } else {
+    const floorGrad = c.createRadialGradient(
+      f.x + f.w * 0.52,
+      f.y + f.h * 0.44,
+      80,
+      f.x + f.w * 0.5,
+      f.y + f.h * 0.5,
+      f.w * 0.72,
+    );
+    floorGrad.addColorStop(0, '#FAF4EB');
+    floorGrad.addColorStop(0.75, '#F2E7D8');
+    floorGrad.addColorStop(1, '#E6D6C2');
+    c.fillStyle = floorGrad;
+    c.fill();
+    c.clip();
+  }
 
   // Subtle warm terrazzo/bistro tile grid (low contrast, clean placeholder)
   const tile = 64;
@@ -202,6 +235,31 @@ function paintEnvironment(c: CanvasRenderingContext2D, layout: VenueLayout): voi
   c.lineWidth = 2.8;
   drawRoundedRect(c, dd.x, dd.y, dd.w, dd.h, 16);
   c.fill();
+  c.stroke();
+  c.restore();
+
+  // Walnut & dark plum base housing for Live Performance Stage Spot
+  const st = layout.stageSpot;
+  c.save();
+  c.fillStyle = 'rgba(28, 23, 25, 0.18)';
+  drawRoundedRect(c, st.x + 4, st.y + 6, st.w, st.h, 16);
+  c.fill();
+
+  const stageGrad = c.createLinearGradient(0, st.y, 0, st.y + st.h);
+  stageGrad.addColorStop(0, '#4F1E37');
+  stageGrad.addColorStop(1, '#2D1221');
+  c.fillStyle = stageGrad;
+  c.strokeStyle = '#1C1719';
+  c.lineWidth = 2.8;
+  drawRoundedRect(c, st.x, st.y, st.w, st.h, 16);
+  c.fill();
+  c.stroke();
+
+  c.strokeStyle = '#E3B04B';
+  c.lineWidth = 2;
+  c.beginPath();
+  c.moveTo(st.x + 14, st.y + st.h - 8);
+  c.lineTo(st.x + st.w - 14, st.y + st.h - 8);
   c.stroke();
   c.restore();
 }

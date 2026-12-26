@@ -6,7 +6,7 @@ import {
   registerAdditiveSheet,
   resolveCharacterAnimation,
 } from '../src/render/assets.ts';
-import type { ProgressData } from '../src/core/types.ts';
+import type { BgmTrackId, ProgressData } from '../src/core/types.ts';
 import { isLevelUnlocked } from '../src/services/storage.ts';
 import {
   awardScore,
@@ -14,6 +14,7 @@ import {
   handleDishDropTap,
   handleFloorSpillTap,
   handlePassWindowTap,
+  handleStageTap,
   handleTableTap,
   handleTraySlotTap,
   launchFlyingCoins,
@@ -40,7 +41,16 @@ import {
   spawnGroup,
   updateSimulation,
 } from '../src/sim/simulation.ts';
+import {
+  pickNextStageAct,
+  stageInputDown,
+  stageInputUp,
+  startStagePerformance,
+  updateStageOffer,
+  updateStagePerformance,
+} from '../src/sim/stage.ts';
 import { createGameState } from '../src/sim/state.ts';
+import { runPolicyShift } from './bot.ts';
 import {
   openTablesidePrompt,
   tapTableAccent,
@@ -853,6 +863,254 @@ describe('Build B.6 Patch Suite', () => {
     awardScore(hScore, { base: 100, x: 0, y: 0, multMode: 'flat' });
     awardScore(wScore, { base: 100, x: 0, y: 0, multMode: 'flat' });
     expect(wScore.score).toBeGreaterThan(hScore.score);
+  });
+});
+
+describe('Build C — Live Performance Stage & Music Overhaul', () => {
+  it('gates Stage offers to Shift 4+ and respects the stageEnabled kill switch', () => {
+    for (const lv of LEVELS) {
+      if (lv.id <= 3) expect(lv.stageOffersMax, `L${lv.id} must have 0 Stage offers`).toBe(0);
+      else if (lv.id <= 5) expect(lv.stageOffersMax, `L${lv.id} cap`).toBe(1);
+      else if (lv.id <= 8) expect(lv.stageOffersMax, `L${lv.id} cap`).toBe(2);
+      else expect(lv.stageOffersMax, `L${lv.id} cap`).toBe(3);
+    }
+
+    const s1 = runPolicyShift({ levelId: 1, charId: 'hanna', seed: 4101, policy: 'hanna_route' });
+    const s3 = runPolicyShift({ levelId: 3, charId: 'hanna', seed: 4103, policy: 'hanna_route' });
+    expect(s1.stageOffersShown).toBe(0);
+    expect(s1.stageShowsCompleted).toBe(0);
+    expect(s3.stageOffersShown).toBe(0);
+    expect(s3.stageShowsCompleted).toBe(0);
+
+    const s4Off = runPolicyShift({ levelId: 4, charId: 'hanna', seed: 4104, policy: 'hanna_route', stageEnabled: false });
+    expect(s4Off.stageOffersShown).toBe(0);
+    expect(s4Off.stageShowsCompleted).toBe(0);
+
+    const s4On = runPolicyShift({ levelId: 4, charId: 'hanna', seed: 4104, policy: 'hanna_route', stageEnabled: true });
+    expect(s4On.stageOffersShown).toBe(1);
+    expect(s4On.stageShowsCompleted).toBe(1);
+  });
+
+  it('penalizes arriving at Stage with occupied hands without freezing, scoring, discarding, or consuming the offer', () => {
+    const state = createGameState(4, 'hanna', 1280);
+    state.phase = 'playing';
+    state.stageOffer = { id: 901, act: 'sing', timeLeft: 12, duration: 12 };
+    state.waitress.hands = [{ kind: 'food', itemId: 'omurice', tableId: state.tables[0].id }];
+
+    expect(handleStageTap(state)).toBe(true);
+    expect(state.waitress.currentAction?.type).toBe('perform_stage');
+    state.waitress.x = state.waitress.currentAction!.x;
+    state.waitress.y = state.waitress.currentAction!.y;
+    updateSimulation(state, 0.05);
+
+    expect(state.shiftMetrics.stageHandsFullMisses).toBe(1);
+    expect(state.waitress.taskTimer).toBeCloseTo(RULES.stageHandsFullWasteTime, 2);
+    expect(state.events.some((e) => e.type === 'stage_hands_full')).toBe(true);
+    expect(state.stagePerf).toBeNull();
+    expect(state.score).toBe(0);
+    expect(state.waitress.hands).toHaveLength(1);
+    expect(state.stageOffer).not.toBeNull();
+
+    // Finish the wasted-time stumble, clear hands, and re-tap Stage -> valid show starts
+    for (let i = 0; i < 30; i++) updateSimulation(state, 0.05);
+    expect(state.waitress.taskTimer).toBe(0);
+    state.waitress.hands = [];
+    expect(handleStageTap(state)).toBe(true);
+    state.waitress.x = state.waitress.currentAction!.x;
+    state.waitress.y = state.waitress.currentAction!.y;
+    updateSimulation(state, 0.05);
+    expect(state.stagePerf).not.toBeNull();
+    expect(state.stageOffer).toBeNull();
+  });
+
+  it('freezes the entire restaurant room while a valid Stage performance runs', () => {
+    const state = createGameState(4, 'hanna', 1280);
+    state.phase = 'playing';
+    state.timeLeft = 95;
+    state.elapsed = 43;
+    state.serviceElapsed = 43;
+    state.comboTimer = 5.5;
+    state.feverTimer = 6.0;
+    state.specialTimer = 4.0;
+    state.specialCharge = 40;
+    state.cookingOrders = [{ id: 1, itemId: 'omurice', tableId: state.tables[0].id, isReorder: false, cookTimer: 3.0, cookDuration: 3.0 }];
+    state.queue = [makeGuest(1, 2, 'crimson')];
+    state.queue[0].hearts = 3.5;
+    const t0 = state.tables[0];
+    t0.state = 'eating';
+    t0.group = makeGuest(2, 2, t0.color);
+    t0.hearts = 3.2;
+    t0.eatDuration = 6.0;
+    t0.eatTimer = 4.5;
+
+    state.stageOffer = { id: 902, act: 'sing', timeLeft: 10, duration: 10 };
+    expect(startStagePerformance(state)).toBe(true);
+    expect(state.stagePerf).not.toBeNull();
+
+    const snap = {
+      timeLeft: state.timeLeft,
+      elapsed: state.elapsed,
+      serviceElapsed: state.serviceElapsed,
+      comboTimer: state.comboTimer,
+      feverTimer: state.feverTimer,
+      specialTimer: state.specialTimer,
+      specialCharge: state.specialCharge,
+      cookTimer: state.cookingOrders[0].cookTimer,
+      qHearts: state.queue[0].hearts,
+      tHearts: t0.hearts,
+      eatTimer: t0.eatTimer,
+    };
+
+    for (let i = 0; i < 50; i++) updateSimulation(state, 0.05);
+    expect(state.stagePerf?.phase).toBe('active');
+    expect(state.stagePerf?.phaseElapsed).toBeGreaterThan(1.4);
+    expect(state.timeLeft).toBe(snap.timeLeft);
+    expect(state.elapsed).toBe(snap.elapsed);
+    expect(state.serviceElapsed).toBe(snap.serviceElapsed);
+    expect(state.comboTimer).toBe(snap.comboTimer);
+    expect(state.feverTimer).toBe(snap.feverTimer);
+    expect(state.specialTimer).toBe(snap.specialTimer);
+    expect(state.specialCharge).toBe(snap.specialCharge);
+    expect(state.cookingOrders[0].cookTimer).toBe(snap.cookTimer);
+    expect(state.queue[0].hearts).toBe(snap.qHearts);
+    expect(t0.hearts).toBe(snap.tHearts);
+    expect(t0.eatTimer).toBe(snap.eatTimer);
+  });
+
+  it('deals all 4 acts in a non-repeating bag, grades all 4 acts with flat unmultiplied score, restores hearts, and penalizes dance_b rest taps', () => {
+    const bagState = createGameState(6, 'hanna', 1280);
+    let prev = '';
+    for (let round = 0; round < 5; round++) {
+      const seen = new Set<string>();
+      for (let i = 0; i < 4; i++) {
+        const next = pickNextStageAct(bagState);
+        expect(next, 'immediate repeat across bag boundary').not.toBe(prev);
+        prev = next;
+        seen.add(next);
+      }
+      expect(seen.size).toBe(4);
+    }
+
+    // Play each act perfectly both WITHOUT Fever/combo and WITH Fever=10, combo=25
+    const playAct = (
+      act: 'sing' | 'guitar' | 'dance_a' | 'dance_b',
+      charId: 'hanna' | 'wai',
+      feverAndCombo: boolean,
+      tapRest = false,
+    ) => {
+      const s = createGameState(4, charId, 1280);
+      s.phase = 'playing';
+      if (feverAndCombo) {
+        s.feverTimer = 10;
+        s.comboCount = 25;
+      }
+      s.queue = [makeGuest(10, 2, 'crimson')];
+      s.queue[0].hearts = 2.0;
+      const t0 = s.tables[0];
+      t0.state = 'waiting_food';
+      t0.group = makeGuest(11, 2, t0.color);
+      t0.hearts = 4.6;
+      s.stageOffer = { id: 1000, act, timeLeft: 10, duration: 10 };
+      expect(startStagePerformance(s)).toBe(true);
+
+      // Advance past count_in
+      for (let i = 0; i < 20 && s.stagePerf?.phase === 'count_in'; i++) {
+        updateStagePerformance(s, 0.05);
+      }
+      const p = s.stagePerf!;
+      expect(p.phase).toBe('active');
+
+      if (act === 'sing') {
+        p.phaseElapsed = 0.5;
+        stageInputDown(s);
+        p.phaseElapsed = p.activeDuration * 0.80;
+        stageInputUp(s);
+      } else if (act === 'guitar') {
+        for (const b of p.beats) {
+          p.phaseElapsed = b.time;
+          stageInputDown(s);
+        }
+        updateStagePerformance(s, p.activeDuration);
+      } else if (act === 'dance_a') {
+        for (let i = 0; i < p.targetTaps; i++) stageInputDown(s);
+        updateStagePerformance(s, 0.4);
+      } else {
+        for (const b of p.beats) {
+          p.phaseElapsed = p.echoDemoDuration + b.time;
+          if (!b.isRest || tapRest) stageInputDown(s);
+        }
+        updateStagePerformance(s, p.activeDuration);
+      }
+
+      expect(s.stagePerf?.phase).toBe('resolve');
+      const grade = s.stagePerf!.grade;
+      const score = s.score;
+      const qHearts = s.queue[0].hearts;
+      const tHearts = t0.hearts;
+      const echoErrors = s.stagePerf!.echoErrors;
+
+      // Advance past resolve -> returns waitress to stageSpot.stand & emits stage_perf_end
+      updateStagePerformance(s, RULES.stageResolveDuration + 0.1);
+      expect(s.stagePerf).toBeNull();
+      expect(s.waitress.x).toBe(s.layout.stageSpot.stand.x);
+      expect(s.waitress.y).toBe(s.layout.stageSpot.stand.y);
+      expect(s.events.some((e) => e.type === 'stage_perf_end')).toBe(true);
+      return { grade, score, qHearts, tHearts, echoErrors };
+    };
+
+    for (const act of ['sing', 'guitar', 'dance_a', 'dance_b'] as const) {
+      const hBase = playAct(act, 'hanna', false);
+      const hFever = playAct(act, 'hanna', true);
+      expect(hBase.grade).toBe('perfect');
+      expect(hFever.grade).toBe('perfect');
+      expect(hBase.score).toBe(RULES.stageScore.perfect);
+      expect(hFever.score).toBe(RULES.stageScore.perfect);
+      expect(hBase.qHearts).toBe(2.0 + RULES.stageHeartRestore.perfect);
+      expect(hBase.tHearts).toBe(5);
+
+      const wBase = playAct(act, 'wai', false);
+      expect(wBase.score).toBe(Math.round(RULES.stageScore.perfect * CHARACTER_MAP.wai.stats.scoreMult));
+    }
+
+    const restFail = playAct('dance_b', 'hanna', false, true);
+    expect(restFail.echoErrors).toBe(1);
+    expect(restFail.grade).not.toBe('perfect');
+  });
+
+  it('keeps stageSpot clear of all tables across all levels/widths, provides 4 BGM tracks, SHIFT codes, and hands-full coaching', () => {
+    const tracks = new Set<BgmTrackId>();
+    for (const lv of LEVELS) {
+      expect(lv.code).toMatch(/^SHIFT \d+$/);
+      tracks.add(lv.bgmTrack);
+      const activeSet = new Set(lv.activeTables);
+      for (const width of [1152, 1280, 1560]) {
+        const layout = computeVenueLayout(width, { top: 0, right: 0, bottom: 0, left: 0 }, Boolean(lv.boothTableId), lv.id);
+        const st = layout.stageSpot;
+        const dd = layout.dishDrop;
+        expect(st.x, `L${lv.id} w=${width}`).toBeGreaterThanOrEqual(dd.x + dd.w + 12);
+        expect(st.x + st.w, `L${lv.id} w=${width}`).toBeLessThanOrEqual(layout.floor.x + layout.floor.w);
+        expect(st.y, `L${lv.id} w=${width}`).toBeGreaterThanOrEqual(layout.floor.y);
+        for (const tbl of layout.tables.filter((t) => activeSet.has(t.id))) {
+          const ox = Math.max(tbl.x - tbl.w / 2 - (st.x + st.w), st.x - (tbl.x + tbl.w / 2));
+          const oy = Math.max(tbl.y - tbl.h / 2 - (st.y + st.h), st.y - (tbl.y + tbl.h / 2));
+          expect(Math.max(ox, oy), `L${lv.id} w=${width} stageSpot too close to T${tbl.id}`).toBeGreaterThanOrEqual(16);
+        }
+        // Stage spot is never in layout.tables
+        expect(layout.tables.every((t) => !(t.x === st.center.x && t.y === st.center.y))).toBe(true);
+      }
+    }
+    expect(tracks.size).toBe(4);
+
+    const tipState = createGameState(4, 'hanna', 1280);
+    tipState.shiftMetrics.stageHandsFullMisses = 1;
+    expect(buildContextualCoachingTip(tipState)).toMatch(/Clear both hands before stepping onto the live Stage/i);
+
+    // Also verify updateStageOffer triggers cleanly inside Shift 4
+    tipState.phase = 'playing';
+    tipState.elapsed = tipState.level.duration * tipState.level.stageOfferWindows[0];
+    tipState.timeLeft = tipState.level.duration - tipState.elapsed;
+    updateStageOffer(tipState, 0.05);
+    expect(tipState.stageOffer).not.toBeNull();
   });
 });
 

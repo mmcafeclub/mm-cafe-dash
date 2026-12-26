@@ -52,6 +52,10 @@ const SHARED_FALLBACK_ANIMS: Record<string, string> = {
   check_contact: 'bow',
   bus_contact: 'wipe',
   stage_sing: 'cheer',
+  stage_guitar: 'idle_front',
+  stage_dance_a: 'cheer',
+  stage_dance_b: 'bow',
+  stage_oops: 'worried',
   cheki_pose: 'present',
 };
 

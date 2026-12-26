@@ -133,7 +133,7 @@
             <div class="roster-heading">SELECT STAFF</div>
             <div id="roster-list" class="roster-list" role="radiogroup" aria-label="Choose staff"></div>
             <button id="btn-to-stages" type="button" class="arcade-cta-btn">
-              <span>SELECT STAGE</span>
+              <span>SELECT SHIFT</span>
               <span class="cta-arrow">▶</span>
             </button>
           </aside>
@@ -141,9 +141,9 @@
       </section>
 
       <!-- =============================================================== -->
-      <!-- SCREEN 2: 10-STAGE CAMPAIGN MAP (50 STARS)                      -->
+      <!-- SCREEN 2: 10-SHIFT CAMPAIGN MAP (50 STARS)                      -->
       <!-- =============================================================== -->
-      <section id="screen-stages" class="screen screen-stages hidden" aria-label="Select Stage">
+      <section id="screen-stages" class="screen screen-stages hidden" aria-label="Select Shift">
         <header class="stages-topbar">
           <div class="stages-left-group">
             <button id="btn-back-staff" type="button" class="arcade-pill-btn">◀ STAFF</button>
@@ -151,7 +151,7 @@
           </div>
           <div class="stages-title-wrap">
             <img id="stages-bust" src="assets/keyart/hanna_bust.webp" alt="" class="mini-bust" />
-            <h2 class="stages-title">SELECT STAGE</h2>
+            <h2 class="stages-title">SELECT SHIFT</h2>
           </div>
           <div class="stages-right-group">
             <div class="total-stars-pill tabular">★ <span id="total-stars-count">0</span> / 50</div>
@@ -166,12 +166,12 @@
 
         <footer class="stages-footer">
           <div class="stage-preview-info">
-            <span id="stage-sel-code" class="stage-code-pill">STAGE 1</span>
+            <span id="stage-sel-code" class="stage-code-pill">SHIFT 1</span>
             <div class="stage-sel-meta">
               <strong id="stage-sel-title" class="stage-sel-title">FIRST SHIFT</strong>
-              <span id="stage-sel-highlight" class="stage-sel-highlight">Signature Omurice ★ · Color-Match Tables</span>
+              <span id="stage-sel-highlight" class="stage-sel-highlight">Omurice ★ · Hold to Clean · 3★ to Advance</span>
             </div>
-            <span id="stage-sel-targets" class="stage-targets tabular">1★ 550 · 3★ 1,500 · 5★ 2,750</span>
+            <span id="stage-sel-targets" class="stage-targets tabular">1★ 3,000 · 3★ 10,200 · 5★ 17,400</span>
           </div>
           <button id="btn-launch-stage" type="button" class="arcade-cta-btn arcade-cta-go">
             <span>START SHIFT</span>
@@ -210,7 +210,7 @@
           </div>
 
           <div class="hud-center">
-            <span id="hud-stage-pill" class="hud-stage-pill">STAGE 1</span>
+            <span id="hud-stage-pill" class="hud-stage-pill">SHIFT 1</span>
             <div id="hud-timer-pill" class="hud-timer-pill">
               <span class="timer-ic">⏱</span>
               <span id="hud-timer" class="hud-timer-val tabular">01:40</span>
@@ -250,6 +250,21 @@
             <span id="super-orb-icon" class="super-orb-icon">⚡</span>
             <span id="super-orb-pct" class="super-orb-pct tabular">0%</span>
           </button>
+        </div>
+
+        <!-- Live Stage Performance Panel (anchored lower-center so top-right Stage stays visible!) -->
+        <div id="stage-perf-overlay" class="stage-perf-overlay hidden" role="dialog" aria-label="Live Stage Performance">
+          <div id="sp-card" class="sp-card">
+            <div class="sp-head">
+              <span id="sp-kicker" class="sp-kicker">LIVE STAGE ♪</span>
+              <strong id="sp-title" class="sp-title">SPOTLIGHT VOCAL</strong>
+              <span id="sp-sub" class="sp-sub">Hold button &amp; release in the gold zone!</span>
+            </div>
+            <div id="sp-visual" class="sp-visual"></div>
+            <div id="sp-grade" class="sp-grade hidden">PERFECT! +480</div>
+            <button id="btn-sp-action" type="button" class="sp-action-btn">HOLD &amp; RELEASE</button>
+            <div class="sp-timer-track"><div id="sp-timer-fill" class="sp-timer-fill"></div></div>
+          </div>
         </div>
 
         <!-- Floating Multi-Guest Table Order Dialog (no dark blackout so floor stays visible!) -->
@@ -293,7 +308,7 @@
 
         <!-- Pre-Shift New-Feature Card during Countdown -->
         <div id="preshift-pill" class="preshift-pill hidden">
-          <strong id="preshift-stage">STAGE 1 · FIRST SHIFT</strong>
+          <strong id="preshift-stage">SHIFT 1 · FIRST SHIFT</strong>
           <span id="preshift-highlight">Signature Omurice ★ · Color-Match Tables</span>
         </div>
 
@@ -331,7 +346,7 @@
             <button id="btn-resume" type="button" class="arcade-cta-btn"><span>RESUME ▶</span></button>
             <button id="btn-pause-retry" type="button" class="arcade-sec-btn">↻ RESTART SHIFT</button>
             <div class="pause-sub-row">
-              <button id="btn-pause-stages" type="button" class="arcade-sec-btn">STAGES</button>
+              <button id="btn-pause-stages" type="button" class="arcade-sec-btn">SHIFTS</button>
               <button id="btn-pause-staff" type="button" class="arcade-sec-btn">STAFF</button>
             </div>
             <button type="button" class="arcade-sec-btn arcade-exit-btn embed-only" data-exit-lounge>← EXIT TO LOUNGE</button>
@@ -340,9 +355,9 @@
       </div>
 
       <!-- =============================================================== -->
-      <!-- OVERLAY: 1-TO-5 STAR STAGE RESULTS                              -->
+      <!-- OVERLAY: 1-TO-5 STAR SHIFT RESULTS                              -->
       <!-- =============================================================== -->
-      <div id="overlay-results" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Stage Results">
+      <div id="overlay-results" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Shift Results">
         <div class="results-card">
           <div id="results-ribbon" class="results-ribbon">SHIFT COMPLETE!</div>
 
@@ -394,9 +409,9 @@
               <div id="submit-feedback" class="submit-feedback" aria-live="polite"></div>
 
               <div class="results-actions">
-                <button id="btn-next-stage" type="button" class="arcade-cta-btn arcade-cta-next"><span>NEXT LEVEL ▶</span></button>
+                <button id="btn-next-stage" type="button" class="arcade-cta-btn arcade-cta-next"><span>NEXT SHIFT ▶</span></button>
                 <button id="btn-res-retry" type="button" class="arcade-sec-btn">↻ RETRY</button>
-                <button id="btn-res-stages" type="button" class="arcade-sec-btn">STAGES</button>
+                <button id="btn-res-stages" type="button" class="arcade-sec-btn">SHIFTS</button>
                 <button type="button" class="arcade-sec-btn arcade-exit-btn embed-only" data-exit-lounge>LOUNGE</button>
               </div>
             </div>
