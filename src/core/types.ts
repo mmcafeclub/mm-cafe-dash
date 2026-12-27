@@ -426,6 +426,7 @@ export interface TableState extends TableConfig {
   flairQuality: 'none' | 'good' | 'great' | 'perfect';
   reactionTimer: number;
   cleanProgress: number;
+  dirtyGuestCount: number;
   spill: TableSpillState | null;
   hadSpillThisVisit: boolean;
   spillPenaltyApplied: boolean;

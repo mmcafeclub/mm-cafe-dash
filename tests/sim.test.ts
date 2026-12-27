@@ -211,7 +211,7 @@ describe('Hold-to-Clean, Spills, Slip Hazard & Anchor Clearance', () => {
     state.waitress.x = state.waitress.currentAction!.x;
     state.waitress.y = state.waitress.currentAction!.y;
     setActiveHoldTarget(state, { kind: 'table_dirty', targetId: tbl.id });
-    for (let i = 0; i < 20; i++) updateSimulation(state, 0.05); // 1.0s held
+    for (let i = 0; i < 4; i++) updateSimulation(state, 0.05); // 0.20s held on 2-seat table
     expect(state.waitress.cleaning?.active).toBe(true);
     const partial = tbl.cleanProgress;
     const partialAnim = state.waitress.cleaning!.animPhase;
@@ -825,7 +825,7 @@ describe('Build B.6 Patch Suite', () => {
       setActiveHoldTarget(hs, { kind: 'table_dirty', targetId: tbl.id });
       updateSimulation(hs, 0.05); // start cleaning
       tbl.cleanProgress = 0;
-      updateSimulation(hs, 0.25);
+      updateSimulation(hs, 0.1);
       return tbl.cleanProgress;
     };
     const pNorm = measureClean(0, 0);
@@ -1413,7 +1413,53 @@ describe('Build D — Cheki at the Table', () => {
       expect(entry.fallbackAnims?.cheki_snap).toBe('cheer');
     }
   });
+
+  it('reduces table cleaning time by 2s for 1-2 guests and 1s for 3+ guests on dirty tables and table spills', () => {
+    const measureDirtyProgress = (partySize: number) => {
+      const s = createGameState(4, 'iris', 1280);
+      s.phase = 'playing';
+      const tbl = s.tables.find((t) => t.seats >= 4)!;
+      tbl.state = 'dirty';
+      tbl.dirtyGuestCount = partySize;
+      handleTableTap(s, tbl);
+      s.waitress.x = s.waitress.currentAction!.x;
+      s.waitress.y = s.waitress.currentAction!.y;
+      setActiveHoldTarget(s, { kind: 'table_dirty', targetId: tbl.id });
+      updateSimulation(s, 0.05); // enter cleaning state
+      tbl.cleanProgress = 0;
+      updateSimulation(s, 0.2);
+      return tbl.cleanProgress;
+    };
+
+    const pSmall = measureDirtyProgress(2); // base 0.5s * 0.95 = 0.475s -> 0.2/0.475 ≈ 0.421
+    const pLarge = measureDirtyProgress(3); // base 1.5s * 0.95 = 1.425s -> 0.2/1.425 ≈ 0.140
+    expect(pSmall / pLarge).toBeCloseTo(3.0, 2);
+
+    const measureSpillProgress = (partySize: number) => {
+      const s = createGameState(4, 'iris', 1280);
+      s.phase = 'playing';
+      const tbl = s.tables.find((t) => t.seats >= 4)!;
+      tbl.state = 'eating';
+      tbl.eatDuration = 10;
+      tbl.eatTimer = 8;
+      tbl.group = makeGuest(40 + partySize, partySize, tbl.color);
+      tbl.spill = { progress: 0, timer: 8, maxTimer: 8, kind: 'coffee' };
+      handleTableTap(s, tbl);
+      s.waitress.x = s.waitress.currentAction!.x;
+      s.waitress.y = s.waitress.currentAction!.y;
+      setActiveHoldTarget(s, { kind: 'table_spill', targetId: tbl.id });
+      updateSimulation(s, 0.05);
+      tbl.spill.progress = 0;
+      updateSimulation(s, 0.15);
+      return tbl.spill.progress;
+    };
+
+    const spSmall = measureSpillProgress(2); // base max(0.35, -0.25) = 0.35s
+    const spLarge = measureSpillProgress(4); // base 0.75s
+    expect(spSmall).toBeGreaterThan(spLarge * 2.0);
+  });
 });
+
 
 
 

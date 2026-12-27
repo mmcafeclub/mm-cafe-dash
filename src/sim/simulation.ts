@@ -492,6 +492,7 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
         tbl.flairQuality = 'none';
         tbl.reactionTimer = 0;
         tbl.cleanProgress = 0;
+        tbl.dirtyGuestCount = 0;
         tbl.chekiOfferTimer = 0;
         tbl.chekiFocus = 0;
         tbl.chekiFlashTimer = 0;
@@ -680,7 +681,10 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
       if (!tbl || tbl.state !== 'dirty') valid = false;
       else {
         curProgress = tbl.cleanProgress;
-        baseDuration = RULES.busCleanDuration;
+        const guestCount = tbl.dirtyGuestCount > 0 ? tbl.dirtyGuestCount : tbl.seats;
+        const reduction =
+          guestCount >= 3 ? RULES.cleanLargePartyReduction : RULES.cleanSmallPartyReduction;
+        baseDuration = Math.max(RULES.minTableCleanDuration, RULES.busCleanDuration - reduction);
         fxX = tbl.x;
         fxY = tbl.y;
       }
@@ -689,7 +693,10 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
       if (!tbl || !tbl.spill) valid = false;
       else {
         curProgress = tbl.spill.progress;
-        baseDuration = RULES.tableSpillCleanDuration;
+        const guestCount = tbl.group?.size ?? tbl.seats;
+        const reduction =
+          guestCount >= 3 ? RULES.cleanLargePartyReduction : RULES.cleanSmallPartyReduction;
+        baseDuration = Math.max(RULES.minTableCleanDuration, RULES.tableSpillCleanDuration - reduction);
         fxX = tbl.x;
         fxY = tbl.y;
       }
@@ -718,7 +725,7 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
 
       if (c.active) {
         const hannaCleanMult = ch.feverBonus.id === 'express_clean' && isSignatureBonusActive(state) ? 0.5 : 1.0;
-        const effectiveDur = Math.max(0.35, baseDuration * ch.stats.busTime * hannaCleanMult);
+        const effectiveDur = Math.max(0.15, baseDuration * ch.stats.busTime * hannaCleanMult);
         const nextProgress = Math.min(1.0, curProgress + dt / effectiveDur);
         c.animPhase += dt;
         c.scrubSfxTimer -= dt;

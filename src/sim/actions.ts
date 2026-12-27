@@ -387,6 +387,7 @@ export function seatGroupAtTable(state: GameState, groupId: number, tableId: num
   tbl.flairQuality = 'none';
   tbl.reactionTimer = matched ? 0.45 : 0;
   tbl.cleanProgress = 0;
+  tbl.dirtyGuestCount = 0;
   tbl.chekiOfferTimer = 0;
   tbl.chekiFocus = 0;
   tbl.chekiFlashTimer = 0;
@@ -892,6 +893,7 @@ export function completeCleaningTask(
     w.hands.push({ kind: 'dirty', itemId: 'dirty', tableId: tbl.id });
     tbl.state = 'empty';
     tbl.cleanProgress = 0;
+    tbl.dirtyGuestCount = 0;
     tbl.pulseTimer = 0.28;
     tbl.squashTimer = 0.22;
     state.events.push({ type: 'bus' });
@@ -1325,6 +1327,7 @@ export function finishTask(state: GameState, action: ActionItem, seenTips?: Seen
       phase: 0,
     });
     tbl.state = 'dirty';
+    tbl.dirtyGuestCount = tbl.group.size;
     tbl.group = null;
     tbl.orderItemId = null;
     tbl.billAmount = 0;

@@ -48,6 +48,7 @@ export function createGameState(
       flairQuality: 'none',
       reactionTimer: 0,
       cleanProgress: 0,
+      dirtyGuestCount: 0,
       spill: null,
       hadSpillThisVisit: false,
       spillPenaltyApplied: false,
