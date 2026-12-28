@@ -1,4 +1,5 @@
-import type { TableState, VenueLayout } from '../core/types.ts';
+import { RULES } from '../core/config.ts';
+import type { FloorSpill, TableState, VenueLayout } from '../core/types.ts';
 
 interface Point {
   x: number;
@@ -78,7 +79,14 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-function buildObstacles(tables: TableState[], from: Point, to: Point, ignoreTableIds?: Set<number>): Rect[] {
+function buildObstacles(
+  tables: TableState[],
+  from: Point,
+  to: Point,
+  ignoreTableIds?: Set<number>,
+  floorSpills: FloorSpill[] = [],
+  ignoreSpillIds?: Set<number>,
+): Rect[] {
   const obstacles: Rect[] = [];
   for (const t of tables) {
     if (ignoreTableIds?.has(t.id)) continue;
@@ -89,6 +97,17 @@ function buildObstacles(tables: TableState[], from: Point, to: Point, ignoreTabl
       maxY: t.y + t.h / 2 + OBSTACLE_PAD,
     };
     // Never trap the server if she starts or finishes inside a table's padded footprint.
+    if (pointInRect(from, rect) || pointInRect(to, rect)) continue;
+    obstacles.push(rect);
+  }
+  for (const sp of floorSpills) {
+    if (ignoreSpillIds?.has(sp.id)) continue;
+    const rect: Rect = {
+      minX: sp.x - RULES.floorSpillObstacleHalfW,
+      minY: sp.y - RULES.floorSpillObstacleHalfH,
+      maxX: sp.x + RULES.floorSpillObstacleHalfW,
+      maxY: sp.y + RULES.floorSpillObstacleHalfH,
+    };
     if (pointInRect(from, rect) || pointInRect(to, rect)) continue;
     obstacles.push(rect);
   }
@@ -135,10 +154,12 @@ export function computeWalkPath(
   from: Point,
   to: Point,
   ignoreTableIds?: Set<number>,
+  floorSpills: FloorSpill[] = [],
+  ignoreSpillIds?: Set<number>,
 ): Point[] {
   if (Math.hypot(to.x - from.x, to.y - from.y) <= 8) return [{ x: to.x, y: to.y }];
 
-  const obstacles = buildObstacles(tables, from, to, ignoreTableIds);
+  const obstacles = buildObstacles(tables, from, to, ignoreTableIds, floorSpills, ignoreSpillIds);
   if (obstacles.length === 0 || segmentClear(from, to, obstacles)) {
     return [{ x: to.x, y: to.y }];
   }
@@ -233,15 +254,17 @@ export function pickBestStandPoint(
   from: Point,
   candidates: Point[],
   ignoreTableIds?: Set<number>,
+  floorSpills: FloorSpill[] = [],
+  ignoreSpillIds?: Set<number>,
 ): { point: Point; path: Point[]; length: number } {
   const list = candidates.length > 0 ? candidates : [from];
   let bestPoint = list[0];
-  let bestPath = computeWalkPath(layout, tables, from, bestPoint, ignoreTableIds);
+  let bestPath = computeWalkPath(layout, tables, from, bestPoint, ignoreTableIds, floorSpills, ignoreSpillIds);
   let bestLen = computePathLength(from, bestPath);
 
   for (let i = 1; i < list.length; i++) {
     const pt = list[i];
-    const path = computeWalkPath(layout, tables, from, pt, ignoreTableIds);
+    const path = computeWalkPath(layout, tables, from, pt, ignoreTableIds, floorSpills, ignoreSpillIds);
     const len = computePathLength(from, path);
     if (len < bestLen) {
       bestLen = len;
@@ -265,22 +288,24 @@ export function getFloorSpillStandCandidates(
 ): Point[] {
   const bounds = getWalkBounds(layout);
   const raw: Point[] = [
-    { x: x - 32, y: y + 8 },
-    { x: x + 32, y: y + 8 },
-    { x, y: y - 26 },
-    { x, y: y + 30 },
+    { x: x - 42, y: y + 6 },
+    { x: x + 42, y: y + 6 },
+    { x, y: y - 30 },
+    { x, y: y + 32 },
   ];
   const valid = raw
     .map((p) => ({
       x: Math.round(clamp(p.x, bounds.minX, bounds.maxX)),
       y: Math.round(clamp(p.y, bounds.minY, bounds.maxY)),
     }))
-    .filter((p) =>
-      tables.every((t) => {
-        const dx = Math.max(0, Math.abs(p.x - t.x) - t.w / 2);
-        const dy = Math.max(0, Math.abs(p.y - t.y) - t.h / 2);
-        return Math.hypot(dx, dy) >= OBSTACLE_PAD;
-      }),
+    .filter(
+      (p) =>
+        Math.hypot(p.x - x, p.y - y) >= 28 &&
+        tables.every((t) => {
+          const dx = Math.max(0, Math.abs(p.x - t.x) - t.w / 2);
+          const dy = Math.max(0, Math.abs(p.y - t.y) - t.h / 2);
+          return Math.hypot(dx, dy) >= OBSTACLE_PAD;
+        }),
     );
   return valid.length > 0 ? valid : [fallbackStand];
 }

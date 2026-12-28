@@ -36,7 +36,12 @@ import { drawDishIcon } from './render/dishes.ts';
 import { invalidateEnvironmentCache } from './render/environment.ts';
 import { drawGuestAvatar } from './render/guests.ts';
 import { hitTestScene, renderGameScene, type HitTarget } from './render/renderer.ts';
-import { fetchTop10, submitScore } from './services/leaderboard.ts';
+import {
+  fetchTop10,
+  getLeaderboardMode,
+  loadSavedPlayerName,
+  submitScore,
+} from './services/leaderboard.ts';
 import {
   isLevelUnlocked,
   loadProgress,
@@ -274,6 +279,7 @@ const dom = {
 
   // Leaderboard
   overlayLb: el('overlay-leaderboard'),
+  lbTitle: el('lb-title'),
   btnCloseLb: el<HTMLButtonElement>('btn-close-lb'),
   lbFilterRow: el('lb-filter-row'),
   lbList: el('lb-list'),
@@ -782,6 +788,7 @@ function drainEvents(): void {
       case 'slip': sound.slip(); break;
       case 'dump': sound.dump(Boolean(ev.flag)); break;
       case 'angry': sound.angry(); break;
+      case 'urgent_table': sound.urgentWarning(); break;
       case 'combo_step': sound.comboStep(ev.value ?? 1.5); break;
       case 'star_pop': {
         const starNum = ev.level ?? 1;
@@ -1347,6 +1354,10 @@ function openResults(cleared: boolean, stars: number): void {
   dom.resultsCoachTip.textContent = buildContextualCoachingTip(gameState);
 
   dom.newBestPill.classList.toggle('hidden', !isNewRecord || !cleared);
+  if (!dom.playerNameInput.value.trim()) {
+    const savedName = loadSavedPlayerName();
+    if (savedName) dom.playerNameInput.value = savedName;
+  }
   dom.btnSubmitScore.disabled = false;
   dom.submitFeedback.textContent = '';
 
@@ -1427,6 +1438,8 @@ function buildLbFilters(): void {
 }
 
 async function renderLeaderboard(): Promise<void> {
+  const isGlobal = getLeaderboardMode() === 'global';
+  dom.lbTitle.textContent = isGlobal ? '🏆 GLOBAL TOP 10' : '🏆 LOCAL TOP 10';
   dom.lbFilterRow.querySelectorAll('.lb-chip').forEach((b) => {
     b.classList.toggle('active', (b as HTMLElement).dataset.lbLevel === lbFilter);
   });
@@ -1895,7 +1908,14 @@ dom.scoreSubmitForm.addEventListener('submit', async (ev) => {
     gameState.scoreSubmitted = true;
     lastSubmittedId = res.entry.id;
     sound.starPop(5);
-    dom.submitFeedback.textContent = res.rank ? `🏆 RANK #${res.rank}!` : 'SAVED!';
+    const isGlobal = getLeaderboardMode() === 'global';
+    dom.submitFeedback.textContent = res.rank
+      ? isGlobal
+        ? `🏆 GLOBAL RANK #${res.rank}!`
+        : `🏆 RANK #${res.rank}!`
+      : isGlobal
+        ? '🏆 SAVED TO GLOBAL BOARD!'
+        : 'SAVED!';
   } catch {
     dom.btnSubmitScore.disabled = false;
     dom.submitFeedback.textContent = 'Save failed — please retry';

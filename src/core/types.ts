@@ -684,6 +684,7 @@ export interface SimEvent {
     | 'spill_spawn'
     | 'slip'
     | 'angry'
+    | 'urgent_table'
     | 'star_pop'
     | 'special'
     | 'fever_start'
@@ -796,6 +797,7 @@ export interface GameState {
   floorSpills: FloorSpill[];
   floorSpillsSpawnedCount: number;
   floorSpillCooldown: number;
+  lastUrgentSfxAt: number;
 
   // Build C: Live Performance Stage
   stageEnabled: boolean;

@@ -1,12 +1,19 @@
 import type { CharacterId, LeaderboardEntry } from '../core/types.ts';
 
 const LB_KEY = 'mm_cafe_dash_arcade_top10_v4';
+const PLAYER_NAME_KEY = 'mm_cafe_dash_player_name_v1';
 
 export const SUPABASE_CONFIG = {
   url: '',
   anonKey: '',
   table: 'leaderboard',
 };
+
+export const LB_MESSAGE_TYPES = {
+  GET: 'mm-dash:lb-get',
+  SUBMIT: 'mm-dash:lb-submit',
+  RESULT: 'mm-dash:lb-result',
+} as const;
 
 const SEEDED_ENTRIES: LeaderboardEntry[] = [
   { id: 's1', name: 'CLAIRE', levelId: 5, characterId: 'iris', score: 7820, stars: 4, served: 31, maxCombo: 22, createdAt: '2026-12-20T10:00:00Z' },
@@ -21,7 +28,36 @@ export function isOnlineEnabled(): boolean {
   return Boolean(SUPABASE_CONFIG.url && SUPABASE_CONFIG.anonKey);
 }
 
-function computeChecksum(entry: LeaderboardEntry): string {
+export function isParentBridgeEnabled(): boolean {
+  if (typeof window === 'undefined') return false;
+  const p = new URLSearchParams(window.location.search);
+  return p.get('embed') === '1' && window.parent !== window;
+}
+
+export function getLeaderboardMode(): 'global' | 'local' {
+  return isParentBridgeEnabled() || isOnlineEnabled() ? 'global' : 'local';
+}
+
+export function loadSavedPlayerName(): string {
+  try {
+    return String(localStorage.getItem(PLAYER_NAME_KEY) || '').trim().slice(0, 12);
+  } catch {
+    return '';
+  }
+}
+
+export function savePlayerName(name: string): void {
+  try {
+    const clean = sanitizeName(name);
+    if (clean && clean !== 'GUEST') {
+      localStorage.setItem(PLAYER_NAME_KEY, clean);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function computeChecksum(entry: Pick<LeaderboardEntry, 'name' | 'levelId' | 'characterId' | 'score' | 'stars' | 'served' | 'maxCombo'>): string {
   const raw = `${entry.name}|${entry.levelId}|${entry.characterId}|${entry.score}|${entry.stars}|${entry.served}|${entry.maxCombo}`;
   let hash = 2166136261;
   for (let i = 0; i < raw.length; i++) {
@@ -29,6 +65,87 @@ function computeChecksum(entry: LeaderboardEntry): string {
     hash = Math.imul(hash, 16777619);
   }
   return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+export function sanitizeName(name: string): string {
+  const cleaned = String(name || '').replace(/[^\p{L}\p{N}\s._-]/gu, '').trim();
+  return (cleaned || 'GUEST').slice(0, 12).toUpperCase();
+}
+
+interface PendingBridgeCall {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const pendingCalls = new Map<string, PendingBridgeCall>();
+let bridgeListenerInstalled = false;
+let bridgeSeq = 1;
+
+function ensureBridgeListener(): void {
+  if (bridgeListenerInstalled || typeof window === 'undefined') return;
+  bridgeListenerInstalled = true;
+  window.addEventListener('message', (ev: MessageEvent) => {
+    if (ev.source !== window.parent) return;
+    const msg = ev.data as {
+      type?: string;
+      requestId?: string;
+      ok?: boolean;
+      data?: unknown;
+      error?: string;
+    } | null;
+    if (!msg || typeof msg !== 'object' || msg.type !== LB_MESSAGE_TYPES.RESULT || !msg.requestId) return;
+    const entry = pendingCalls.get(msg.requestId);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    pendingCalls.delete(msg.requestId);
+    if (msg.ok) {
+      entry.resolve(msg.data);
+    } else {
+      entry.reject(new Error(String(msg.error || 'Leaderboard request failed')));
+    }
+  });
+}
+
+function requestParentLeaderboard<T>(
+  type: typeof LB_MESSAGE_TYPES.GET | typeof LB_MESSAGE_TYPES.SUBMIT,
+  payload: Record<string, unknown>,
+  timeoutMs = 9000,
+): Promise<T> {
+  ensureBridgeListener();
+  const requestId = `lb-${Date.now()}-${bridgeSeq++}`;
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingCalls.delete(requestId);
+      reject(new Error('Leaderboard timed out'));
+    }, timeoutMs);
+    pendingCalls.set(requestId, {
+      resolve: (val) => resolve(val as T),
+      reject,
+      timer,
+    });
+    try {
+      window.parent.postMessage({ type, requestId, payload }, '*');
+    } catch (err) {
+      clearTimeout(timer);
+      pendingCalls.delete(requestId);
+      reject(err instanceof Error ? err : new Error('Bridge postMessage failed'));
+    }
+  });
+}
+
+function mapServerEntry(r: Record<string, unknown>): LeaderboardEntry {
+  return {
+    id: String(r.id ?? ''),
+    name: String(r.name ?? 'GUEST'),
+    levelId: Number(r.levelId ?? r.level_id ?? 1),
+    characterId: String(r.characterId ?? r.character_id ?? 'hanna') as CharacterId,
+    score: Number(r.score ?? 0),
+    stars: Number(r.stars ?? 0),
+    served: Number(r.served ?? 0),
+    maxCombo: Number(r.maxCombo ?? r.max_combo ?? r.max_chain ?? 0),
+    createdAt: String(r.createdAt ?? r.submitted_at ?? r.created_at ?? ''),
+  };
 }
 
 function loadLocalEntries(): LeaderboardEntry[] {
@@ -53,11 +170,6 @@ function saveLocalEntries(entries: LeaderboardEntry[]): void {
   }
 }
 
-function sanitizeName(name: string): string {
-  const cleaned = String(name || '').replace(/[^\p{L}\p{N}\s._-]/gu, '').trim();
-  return (cleaned || 'GUEST').slice(0, 12).toUpperCase();
-}
-
 function sortAndLimit(entries: LeaderboardEntry[], levelFilter: string): LeaderboardEntry[] {
   const filtered = levelFilter !== 'all' ? entries.filter((e) => String(e.levelId) === String(levelFilter)) : entries;
   return [...filtered]
@@ -66,6 +178,14 @@ function sortAndLimit(entries: LeaderboardEntry[], levelFilter: string): Leaderb
 }
 
 export async function fetchTop10(levelFilter = 'all'): Promise<LeaderboardEntry[]> {
+  if (isParentBridgeEnabled()) {
+    const res = await requestParentLeaderboard<{ entries?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>>(
+      LB_MESSAGE_TYPES.GET,
+      { levelFilter },
+    );
+    const rows = Array.isArray(res) ? res : Array.isArray(res?.entries) ? res.entries : [];
+    return rows.map(mapServerEntry);
+  }
   if (isOnlineEnabled()) {
     const base = SUPABASE_CONFIG.url.replace(/\/$/, '');
     const lvlParam = levelFilter !== 'all' ? `&level_id=eq.${encodeURIComponent(levelFilter)}` : '';
@@ -78,17 +198,7 @@ export async function fetchTop10(levelFilter = 'all'): Promise<LeaderboardEntry[
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const rows = (await res.json()) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: String(r.id),
-      name: String(r.name),
-      levelId: Number(r.level_id),
-      characterId: String(r.character_id) as CharacterId,
-      score: Number(r.score),
-      stars: Number(r.stars),
-      served: Number(r.served),
-      maxCombo: Number(r.max_chain),
-      createdAt: String(r.created_at),
-    }));
+    return rows.map(mapServerEntry);
   }
   return sortAndLimit(loadLocalEntries(), levelFilter);
 }
@@ -102,9 +212,11 @@ export async function submitScore(input: {
   served: number;
   maxCombo: number;
 }): Promise<{ entry: LeaderboardEntry; rank: number | null; entries: LeaderboardEntry[] }> {
+  const cleanName = sanitizeName(input.name);
+  savePlayerName(cleanName);
   const record: LeaderboardEntry = {
     id: `run-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    name: sanitizeName(input.name),
+    name: cleanName,
     levelId: Math.max(1, Math.min(10, Number(input.levelId) || 1)),
     characterId: input.characterId,
     score: Math.max(0, Math.round(Number(input.score) || 0)),
@@ -114,6 +226,27 @@ export async function submitScore(input: {
     createdAt: new Date().toISOString(),
   };
   record.checksum = computeChecksum(record);
+
+  if (isParentBridgeEnabled()) {
+    const res = await requestParentLeaderboard<{
+      entry?: Record<string, unknown>;
+      rank?: number | null;
+      entries?: Array<Record<string, unknown>>;
+    }>(LB_MESSAGE_TYPES.SUBMIT, {
+      name: record.name,
+      levelId: record.levelId,
+      characterId: record.characterId,
+      score: record.score,
+      stars: record.stars,
+      served: record.served,
+      maxCombo: record.maxCombo,
+      checksum: record.checksum,
+    });
+    const mappedEntries = Array.isArray(res?.entries) ? res.entries.map(mapServerEntry) : [];
+    const mappedEntry = res?.entry ? mapServerEntry(res.entry) : record;
+    const rank = typeof res?.rank === 'number' ? res.rank : null;
+    return { entry: mappedEntry, rank, entries: mappedEntries };
+  }
 
   if (isOnlineEnabled()) {
     const base = SUPABASE_CONFIG.url.replace(/\/$/, '');

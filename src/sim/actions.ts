@@ -551,6 +551,7 @@ export function handleTableTap(state: GameState, tbl: TableState, seenTips?: See
     { x: w.x, y: w.y },
     tbl.standPoints.length ? tbl.standPoints : [tbl.stand],
     new Set([tbl.id]),
+    state.floorSpills,
   ).point;
 
   // Table spill takes priority while guests are eating
@@ -625,6 +626,9 @@ export function handleFloorSpillTap(state: GameState, spillId: number): boolean 
     state.tables,
     { x: state.waitress.x, y: state.waitress.y },
     candidates,
+    undefined,
+    state.floorSpills,
+    new Set([sp.id]),
   ).point;
   const ok = setDestinationAction(state, {
     type: 'clean_floor_spill',
@@ -933,6 +937,8 @@ export function completeCleaningTask(
       return;
     }
     const [sp] = state.floorSpills.splice(spIdx, 1);
+    w.activePath = [];
+    w.activePathKey = '';
     fxX = sp.x;
     fxY = sp.y;
     state.shiftMetrics.floorSpillsCleaned += 1;

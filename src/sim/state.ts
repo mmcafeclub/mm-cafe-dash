@@ -112,7 +112,8 @@ export function createGameState(
     orderDialog: null,
     floorSpills: [],
     floorSpillsSpawnedCount: 0,
-    floorSpillCooldown: 22,
+    floorSpillCooldown: 36,
+    lastUrgentSfxAt: -999,
 
     stageEnabled,
     stageOffer: null,
@@ -357,6 +358,7 @@ export function relayoutGameState(state: GameState, newLayout: VenueLayout): voi
           { x: state.waitress.x, y: state.waitress.y },
           tbl.standPoints.length ? tbl.standPoints : [tbl.stand],
           new Set([tbl.id]),
+          state.floorSpills,
         ).point;
         cur.x = best.x;
         cur.y = best.y;

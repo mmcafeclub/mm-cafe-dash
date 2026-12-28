@@ -218,7 +218,9 @@ export function spawnFloorSpill(state: GameState, anchorIdx?: number): boolean {
   };
   state.floorSpills.push(sp);
   state.floorSpillsSpawnedCount += 1;
-  state.floorSpillCooldown = 34;
+  state.floorSpillCooldown = 48;
+  state.waitress.activePath = [];
+  state.waitress.activePathKey = '';
   addFloat(state, sp.x, sp.y - 26, 'FLOOR SPILL!', '#B87A14', 16, true);
   state.events.push({ type: 'spill_spawn', x: sp.x, y: sp.y });
   return true;
@@ -465,7 +467,17 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
               ? HEART_DRAIN.check
               : HEART_DRAIN.ready;
         const secPerHeart = baseSec * tbl.group.spec.patience * ch.stats.patience * lv.drainScale;
+        const prevHearts = tbl.hearts;
         tbl.hearts -= dt / secPerHeart;
+        if (
+          prevHearts >= 1.5 &&
+          tbl.hearts < 1.5 &&
+          tbl.hearts > 0 &&
+          state.serviceElapsed - state.lastUrgentSfxAt >= 5.0
+        ) {
+          state.lastUrgentSfxAt = state.serviceElapsed;
+          state.events.push({ type: 'urgent_table', x: tbl.x, y: tbl.y });
+        }
       }
       if (tbl.state === 'ready_cheki' && !holdingChekiThisTable) {
         tbl.chekiOfferTimer -= dt;
@@ -605,7 +617,7 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
     state.floorSpills.length < 1
   ) {
     state.floorSpillCooldown -= dt;
-    if (state.floorSpillCooldown <= 0 && rand() < (lv.floorSpillChancePerMin / 60) * dt * 2.5) {
+    if (state.floorSpillCooldown <= 0 && rand() < (lv.floorSpillChancePerMin / 60) * dt) {
       spawnFloorSpill(state);
     }
   }
@@ -618,13 +630,13 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
       sp.lifeLeft -= dt;
     }
 
-    // Slip hazard check when waitress runs across an uncleaned floor puddle
+    // Center-overlap safety fallback (normal movement routes around spill obstacles via pathing.ts)
     if (
       w.moving &&
       w.slipTimer <= 0 &&
       w.slipImmunityTimer <= 0 &&
       !(w.currentAction?.type === 'clean_floor_spill' && w.currentAction.targetId === sp.id) &&
-      Math.hypot(w.x - sp.x, w.y - sp.y) <= 34
+      Math.hypot(w.x - sp.x, w.y - sp.y) <= 20
     ) {
       w.slipTimer = RULES.slipDuration;
       w.slipImmunityTimer = RULES.slipImmunityDuration;
@@ -637,6 +649,8 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
 
     if (sp.lifeLeft <= 0) {
       state.floorSpills.splice(i, 1);
+      w.activePath = [];
+      w.activePathKey = '';
       state.shiftMetrics.floorSpillsMissed += 1;
       awardScore(state, {
         base: RULES.score.floorSpillPenalty,
@@ -784,12 +798,18 @@ export function updateSimulation(state: GameState, rawDt: number, seenTips?: See
         ) {
           ignore.add(target.targetId);
         }
+        const ignoreSpills =
+          target.type === 'clean_floor_spill' && typeof target.targetId === 'number'
+            ? new Set<number>([target.targetId])
+            : undefined;
         w.activePath = computeWalkPath(
           state.layout,
           state.tables,
           { x: w.x, y: w.y },
           { x: target.x, y: target.y },
           ignore,
+          state.floorSpills,
+          ignoreSpills,
         );
         w.activePathKey = key;
       }

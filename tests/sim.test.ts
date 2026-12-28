@@ -8,6 +8,15 @@ import {
   resolveCharacterAnimation,
 } from '../src/render/assets.ts';
 import type { BgmTrackId, ProgressData } from '../src/core/types.ts';
+import {
+  computeChecksum,
+  fetchTop10,
+  getLeaderboardMode,
+  isParentBridgeEnabled,
+  LB_MESSAGE_TYPES,
+  sanitizeName,
+  submitScore,
+} from '../src/services/leaderboard.ts';
 import { isLevelUnlocked } from '../src/services/storage.ts';
 import {
   awardScore,
@@ -52,7 +61,7 @@ import {
   updateStageOffer,
   updateStagePerformance,
 } from '../src/sim/stage.ts';
-import { createGameState } from '../src/sim/state.ts';
+import { createGameState, relayoutGameState } from '../src/sim/state.ts';
 import { runPolicyShift } from './bot.ts';
 import {
   openTablesidePrompt,
@@ -311,13 +320,38 @@ describe('Hold-to-Clean, Spills, Slip Hazard & Anchor Clearance', () => {
     }
   });
 
-  it('triggers floor slip slowdown, cleans puddle for +120, and applies -60 on timeout', () => {
+  it('treats floor spills as rare blocking obstacles, detours around them, cleans in 1.5s base for +120, and applies -60 on timeout', () => {
+    expect(RULES.floorSpillCleanDuration).toBe(1.5);
+    for (const lv of LEVELS) {
+      if (lv.id <= 6) {
+        expect(lv.floorSpillMaxPerShift, `L${lv.id} floorSpillMaxPerShift`).toBe(0);
+      } else {
+        expect(lv.floorSpillMaxPerShift, `L${lv.id} floorSpillMaxPerShift`).toBe(1);
+        expect(lv.floorSpillChancePerMin, `L${lv.id} rarity cap`).toBeLessThanOrEqual(0.25);
+      }
+    }
+
     const state = createGameState(7, 'hanna', 1280);
     state.phase = 'playing';
     expect(spawnFloorSpill(state, 0)).toBe(true);
     const sp = state.floorSpills[0];
 
-    // Walk across puddle -> slip slowdown
+    // Straight path directly across spill center must detour around the spill obstacle box
+    const fromPt = { x: sp.x - 95, y: sp.y };
+    const toPt = { x: sp.x + 95, y: sp.y };
+    const clearPath = computeWalkPath(state.layout, [], fromPt, toPt);
+    const detourPath = computeWalkPath(state.layout, [], fromPt, toPt, undefined, state.floorSpills);
+    expect(detourPath.length).toBeGreaterThan(1);
+    expect(computePathLength(fromPt, detourPath)).toBeGreaterThan(computePathLength(fromPt, clearPath) + 1);
+    // Confirm detour waypoints never cut through the spill center box
+    for (const wp of detourPath) {
+      const inside =
+        Math.abs(wp.x - sp.x) < RULES.floorSpillObstacleHalfW - 0.5 &&
+        Math.abs(wp.y - sp.y) < RULES.floorSpillObstacleHalfH - 0.5;
+      expect(inside).toBe(false);
+    }
+
+    // Center-overlap safety fallback slip check
     state.waitress.x = sp.x;
     state.waitress.y = sp.y;
     state.waitress.moving = true;
@@ -326,17 +360,29 @@ describe('Hold-to-Clean, Spills, Slip Hazard & Anchor Clearance', () => {
     expect(state.waitress.slipTimer).toBeGreaterThan(0);
     expect(state.shiftMetrics.floorSlips).toBe(1);
 
-    // Clean puddle
+    // Clean puddle (ignores its own spill obstacle to reach adjacent stand point)
     state.waitress.slipTimer = 0;
     state.waitress.currentAction = null;
     expect(handleFloorSpillTap(state, sp.id)).toBe(true);
+    const targetDistToSpill = Math.hypot(
+      state.waitress.currentAction!.x - sp.x,
+      state.waitress.currentAction!.y - sp.y,
+    );
+    expect(targetDistToSpill).toBeGreaterThanOrEqual(24);
     state.waitress.x = state.waitress.currentAction!.x;
     state.waitress.y = state.waitress.currentAction!.y;
     setActiveHoldTarget(state, { kind: 'floor_spill', targetId: sp.id });
-    for (let i = 0; i < 60 && state.floorSpills.length > 0; i++) updateSimulation(state, 0.05);
+    let ticks = 0;
+    for (let i = 0; i < 60 && state.floorSpills.length > 0; i++) {
+      updateSimulation(state, 0.05);
+      ticks++;
+    }
     expect(state.floorSpills).toHaveLength(0);
+    // Hanna busTime=0.85 * 1.5s = 1.275s -> ~26 ticks (+1 tick to enter cleaning)
+    expect(ticks * 0.05).toBeLessThanOrEqual(1.65);
     expect(state.shiftMetrics.floorSpillsCleaned).toBe(1);
     expect(state.score).toBeGreaterThanOrEqual(RULES.score.floorSpillClean);
+    expect(state.waitress.activePath).toHaveLength(0);
 
     // Timeout penalty
     state.score = 200;
@@ -1459,6 +1505,186 @@ describe('Build D — Cheki at the Table', () => {
     expect(spSmall).toBeGreaterThan(spLarge * 2.0);
   });
 });
+
+describe('Build E — Campaign Polish, Layout Swap & Global Leaderboard Bridge', () => {
+  it('clears >= 3 stars across all 10 shifts and all 3 staff without optional bonuses (service_only)', () => {
+    for (const lv of LEVELS) {
+      for (const ch of ['hanna', 'iris', 'wai'] as const) {
+        const res = runPolicyShift({
+          levelId: lv.id,
+          charId: ch,
+          seed: 7000 + lv.id * 29 + ch.length,
+          policy: 'service_only',
+          playChefTouch: false,
+          playStage: false,
+          playCheki: false,
+        });
+        expect(res.phase).toBe('ended');
+        expect(res.stageShowsCompleted).toBe(0);
+        expect(res.chekiCompleted).toBe(0);
+        expect(
+          res.stars,
+          `L${lv.id} ${ch} service-only below 3★ (${res.score} vs ${lv.stars[2]})`,
+        ).toBeGreaterThanOrEqual(RULES.unlockMinStars);
+      }
+    }
+  }, 15000);
+
+  it('swaps venue layouts cleanly across widths and booth configurations while invalidating activePath', () => {
+    const s = createGameState(4, 'hanna', 1152);
+    s.waitress.activePath = [{ x: 400, y: 400 }];
+    s.waitress.activePathKey = 'old-key';
+    for (const [levelId, width, hasBooth] of [
+      [4, 1152, false],
+      [8, 1280, true],
+      [10, 1560, true],
+    ] as const) {
+      const nextLayout = computeVenueLayout(width, { top: 0, right: 0, bottom: 0, left: 0 }, hasBooth, levelId);
+      relayoutGameState(s, nextLayout);
+      expect(s.waitress.activePath).toHaveLength(0);
+      expect(s.waitress.activePathKey).toBe('');
+      expect(nextLayout.stageSpot.x).toBeGreaterThanOrEqual(nextLayout.dishDrop.x + nextLayout.dishDrop.w + 12);
+      expect(nextLayout.stageSpot.x + nextLayout.stageSpot.w).toBeLessThanOrEqual(nextLayout.floor.x + nextLayout.floor.w);
+      expect(nextLayout.floorSpillAnchors.length).toBeGreaterThanOrEqual(4);
+      for (const a of nextLayout.floorSpillAnchors) {
+        expect(a.x).toBeGreaterThan(nextLayout.queueZone.x + nextLayout.queueZone.w + 20);
+        expect(a.x).toBeLessThan(nextLayout.stageW - 120);
+      }
+    }
+  });
+
+  it('emits rate-limited urgent_table cue only when a table crosses below 1.5 hearts', () => {
+    const s = createGameState(4, 'hanna', 1280);
+    s.phase = 'playing';
+    s.serviceElapsed = 12;
+    const t0 = s.tables[0];
+    const t1 = s.tables[1];
+    t0.state = 'ready_order';
+    t0.group = makeGuest(80, 1, t0.color);
+    t0.hearts = 1.501;
+    t1.state = 'ready_order';
+    t1.group = makeGuest(81, 1, t1.color);
+    t1.hearts = 1.501;
+    updateSimulation(s, 0.25);
+    const urgentEvents = s.events.filter((e) => e.type === 'urgent_table');
+    expect(urgentEvents).toHaveLength(1);
+    s.events = [];
+    updateSimulation(s, 0.25);
+    expect(s.events.filter((e) => e.type === 'urgent_table')).toHaveLength(0);
+  });
+
+  it('bridges global leaderboard fetch/submit over postMessage when embedded and keeps deterministic checksums', async () => {
+    expect(sanitizeName('  <Alice>!!  ')).toBe('ALICE');
+    expect(sanitizeName('')).toBe('GUEST');
+    const c1 = computeChecksum({
+      name: 'HANNA',
+      levelId: 4,
+      characterId: 'hanna',
+      score: 12340,
+      stars: 4,
+      served: 18,
+      maxCombo: 9,
+    });
+    const c2 = computeChecksum({
+      name: 'HANNA',
+      levelId: 4,
+      characterId: 'hanna',
+      score: 12340,
+      stars: 4,
+      served: 18,
+      maxCombo: 9,
+    });
+    expect(c1).toBe(c2);
+    expect(c1).toMatch(/^[0-9a-f]{8}$/);
+
+    // Standalone Node environment falls back to local mode
+    expect(isParentBridgeEnabled()).toBe(false);
+    expect(getLeaderboardMode()).toBe('local');
+
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const listeners: Array<(ev: { source: unknown; data: unknown }) => void> = [];
+    const fakeParent = {
+      postMessage(msg: { type: string; requestId: string; payload: Record<string, unknown> }) {
+        queueMicrotask(() => {
+          const response =
+            msg.type === LB_MESSAGE_TYPES.GET
+              ? {
+                  entries: [
+                    {
+                      id: 'g1',
+                      name: 'GLOBAL1',
+                      level_id: 4,
+                      character_id: 'iris',
+                      score: 21000,
+                      stars: 5,
+                      served: 22,
+                      max_combo: 15,
+                      submitted_at: '2026-12-28T10:00:00Z',
+                    },
+                  ],
+                }
+              : {
+                  entry: {
+                    id: 'g2',
+                    name: msg.payload.name,
+                    level_id: msg.payload.levelId,
+                    character_id: msg.payload.characterId,
+                    score: msg.payload.score,
+                    stars: msg.payload.stars,
+                    served: msg.payload.served,
+                    max_combo: msg.payload.maxCombo,
+                    submitted_at: '2026-12-28T10:05:00Z',
+                  },
+                  rank: 2,
+                  entries: [],
+                };
+          for (const fn of listeners) {
+            fn({
+              source: fakeParent,
+              data: { type: LB_MESSAGE_TYPES.RESULT, requestId: msg.requestId, ok: true, data: response },
+            });
+          }
+        });
+      },
+    };
+    const fakeWindow = {
+      location: { search: '?embed=1' },
+      parent: fakeParent,
+      addEventListener(name: string, fn: (ev: { source: unknown; data: unknown }) => void) {
+        if (name === 'message') listeners.push(fn);
+      },
+    };
+    (globalThis as { window?: unknown }).window = fakeWindow;
+
+    try {
+      expect(isParentBridgeEnabled()).toBe(true);
+      expect(getLeaderboardMode()).toBe('global');
+
+      const top = await fetchTop10('4');
+      expect(top).toHaveLength(1);
+      expect(top[0].name).toBe('GLOBAL1');
+      expect(top[0].levelId).toBe(4);
+      expect(top[0].maxCombo).toBe(15);
+
+      const submitted = await submitScore({
+        name: 'marco',
+        levelId: 4,
+        characterId: 'hanna',
+        score: 18500,
+        stars: 4,
+        served: 20,
+        maxCombo: 11,
+      });
+      expect(submitted.entry.id).toBe('g2');
+      expect(submitted.entry.name).toBe('MARCO');
+      expect(submitted.rank).toBe(2);
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+      else (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  });
+});
+
 
 
 

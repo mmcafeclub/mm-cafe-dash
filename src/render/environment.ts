@@ -97,21 +97,23 @@ function paintEnvironment(c: CanvasRenderingContext2D, layout: VenueLayout, back
     c.clip();
   }
 
-  // Subtle warm terrazzo/bistro tile grid (low contrast, clean placeholder)
-  const tile = 64;
-  c.strokeStyle = 'rgba(130, 102, 82, 0.08)';
-  c.lineWidth = 1;
-  for (let x = f.x; x < f.x + f.w; x += tile) {
-    c.beginPath();
-    c.moveTo(x, f.y);
-    c.lineTo(x, f.y + f.h);
-    c.stroke();
-  }
-  for (let y = f.y; y < f.y + f.h; y += tile) {
-    c.beginPath();
-    c.moveTo(f.x, y);
-    c.lineTo(f.x + f.w, y);
-    c.stroke();
+  // Subtle warm terrazzo/bistro tile grid (low contrast, white-room placeholder only)
+  if (!backdrop) {
+    const tile = 64;
+    c.strokeStyle = 'rgba(130, 102, 82, 0.08)';
+    c.lineWidth = 1;
+    for (let x = f.x; x < f.x + f.w; x += tile) {
+      c.beginPath();
+      c.moveTo(x, f.y);
+      c.lineTo(x, f.y + f.h);
+      c.stroke();
+    }
+    for (let y = f.y; y < f.y + f.h; y += tile) {
+      c.beginPath();
+      c.moveTo(f.x, y);
+      c.lineTo(f.x + f.w, y);
+      c.stroke();
+    }
   }
 
   // Subtle diagonal checker accent strip along bottom doorway edge (M.M. café signature)

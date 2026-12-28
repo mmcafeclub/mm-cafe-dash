@@ -14,10 +14,10 @@ export function buildContextualCoachingTip(state: GameState): string {
     return 'Tip: Watch flashing 1-heart tables first — avoiding walkouts protects your CHAIN and reputation.';
   }
   if (m.tableSpillsMissed + m.floorSpillsMissed > 0) {
-    return 'Tip: Free a hand and hold on spills to wipe them before meals end for bonus points & happy guests.';
+    return 'Tip: Free a hand and hold on spills to wipe them before meals end or detours pile up.';
   }
   if (m.floorSlips > 0) {
-    return 'Tip: Route around wet floor puddles — or hold on them with a free hand to clear them for +120.';
+    return 'Tip: Hold on floor spills for 1.5s with a free hand to clear aisle detours for +120.';
   }
   if (m.stageHandsFullMisses > 0) {
     return 'Tip: Clear both hands before stepping onto the live Stage — arriving loaded wastes time without starting the show.';

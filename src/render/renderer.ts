@@ -1399,6 +1399,21 @@ function drawFloorSpills(c: CanvasRenderingContext2D, state: GameState, rc: Rend
     c.beginPath();
     c.ellipse(10, 4, 4, 1.8, 0.2, 0, Math.PI * 2);
     c.fill();
+    // Miniature wet-floor caution triangle so players read it as a blocking detour obstacle
+    c.fillStyle = '#F6C95B';
+    c.strokeStyle = '#1C1719';
+    c.lineWidth = 1.8;
+    c.beginPath();
+    c.moveTo(20, -18);
+    c.lineTo(31, 0);
+    c.lineTo(9, 0);
+    c.closePath();
+    c.fill();
+    c.stroke();
+    c.fillStyle = '#1C1719';
+    c.font = '900 10px "Plus Jakarta Sans", system-ui, sans-serif';
+    c.textAlign = 'center';
+    c.fillText('!', 20, -3);
     c.restore();
   }
 }
@@ -1427,6 +1442,10 @@ function drawActiveDestination(c: CanvasRenderingContext2D, state: GameState, rc
             { x: w.x, y: w.y },
             { x: act.x, y: act.y },
             typeof act.targetId === 'number' && act.type !== 'pickup_food' && act.type !== 'clean_floor_spill'
+              ? new Set([act.targetId])
+              : undefined,
+            state.floorSpills,
+            act.type === 'clean_floor_spill' && typeof act.targetId === 'number'
               ? new Set([act.targetId])
               : undefined,
           );

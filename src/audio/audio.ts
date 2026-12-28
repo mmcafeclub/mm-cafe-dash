@@ -1023,6 +1023,12 @@ class ArcadeAudio {
     this.tone(1520, 0.024, 'square', 0.032, 0, 820);
     this.tone(140, 0.22, 'triangle', 0.038, 0.11, 190); // Polaroid eject motor purr
   }
+
+  /* Subtle double low-warm warning pulse when a table crosses below 1.5 hearts */
+  urgentWarning(): void {
+    this.tone(330, 0.075, 'triangle', 0.048, 0, 295);
+    this.tone(294, 0.095, 'triangle', 0.042, 0.11, 255);
+  }
 }
 
 export const sound = new ArcadeAudio();
