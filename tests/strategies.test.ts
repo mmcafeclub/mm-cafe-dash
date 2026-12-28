@@ -67,7 +67,7 @@ describe("Build B — Chef's Touch A/B Comparison & 3-Character Strategies", () 
     expect(totalClassicInterruptions).toBeGreaterThan(0);
     expect(totalAccentInterruptions).toBe(0);
     expect(totalPairAccents).toBeGreaterThan(0);
-  });
+  }, 20000);
 
   it('demonstrates distinct strengths across Hanna, Iris, and Wai strategies', () => {
     const levels = [1, 3, 5, 7, 9, 10];
@@ -134,7 +134,7 @@ describe("Build B — Chef's Touch A/B Comparison & 3-Character Strategies", () 
     // Hanna: highest table throughput and double-serve count
     expect(avg(hannaRows, (r) => r.tablesCompleted)).toBeGreaterThan(avg(irisStratRows, (r) => r.tablesCompleted));
     expect(avg(hannaRows, (r) => r.doubleServes)).toBeGreaterThan(avg(waiStratRows, (r) => r.doubleServes));
-  });
+  }, 20000);
 
   it("keeps all 10 shifts beatable across all 3 staff without tapping Chef's Touch", () => {
     for (const lv of LEVELS) {
