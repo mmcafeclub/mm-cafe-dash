@@ -1358,7 +1358,10 @@ function openResults(cleared: boolean, stars: number): void {
     const savedName = loadSavedPlayerName();
     if (savedName) dom.playerNameInput.value = savedName;
   }
+  dom.playerNameInput.disabled = false;
   dom.btnSubmitScore.disabled = false;
+  dom.btnSubmitScore.textContent = '🏆 SAVE';
+  dom.btnSubmitScore.classList.remove('saved');
   dom.submitFeedback.textContent = '';
 
   const nextAvailable = cleared && lv.id < LEVELS.length;
@@ -1907,6 +1910,9 @@ dom.scoreSubmitForm.addEventListener('submit', async (ev) => {
     });
     gameState.scoreSubmitted = true;
     lastSubmittedId = res.entry.id;
+    dom.playerNameInput.disabled = true;
+    dom.btnSubmitScore.textContent = '✓ SAVED';
+    dom.btnSubmitScore.classList.add('saved');
     sound.starPop(5);
     const isGlobal = getLeaderboardMode() === 'global';
     dom.submitFeedback.textContent = res.rank

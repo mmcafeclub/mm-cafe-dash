@@ -364,6 +364,11 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
+.arcade-name-input:disabled {
+  background: #F4EFE7;
+  color: #6B5B5E;
+  cursor: default;
+}
 .arcade-save-btn {
   height: 46px;
   padding: 0 20px;
@@ -373,10 +378,16 @@
   color: var(--mm-ink);
   font-size: 15px;
   font-weight: 800;
+  white-space: nowrap;
   cursor: pointer;
   box-shadow: 0 4px 0 var(--mm-ink);
 }
-.arcade-save-btn:disabled { opacity: 0.5; cursor: default; }
+.arcade-save-btn:disabled { opacity: 0.55; cursor: default; }
+.arcade-save-btn.saved {
+  background: #5BA07E;
+  color: #FFFFFF;
+  opacity: 1;
+}
 
 .submit-feedback {
   min-height: 18px;
@@ -387,9 +398,14 @@
 
 .results-actions {
   display: flex;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
   justify-content: center;
+  align-items: center;
+}
+.results-actions .arcade-sec-btn {
+  padding: 0 16px;
+  white-space: nowrap;
 }
 
 /* Top 10 Leaderboard */

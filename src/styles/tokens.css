@@ -259,6 +259,8 @@ body:not(.embed-mode) .embed-only {
   align-items: center;
   justify-content: center;
   gap: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   box-shadow: 0 7px 0 var(--mm-ink), 0 14px 28px rgba(196, 30, 42, 0.42);
   transform: skewX(-6deg);
@@ -266,6 +268,7 @@ body:not(.embed-mode) .embed-only {
 }
 .arcade-cta-btn > * {
   transform: skewX(6deg);
+  white-space: nowrap;
 }
 .arcade-cta-btn:active {
   transform: skewX(-6deg) translateY(4px);
@@ -282,9 +285,9 @@ body:not(.embed-mode) .embed-only {
 }
 
 .arcade-cta-next {
-  height: 56px;
-  padding: 0 28px;
-  font-size: 24px;
+  height: 54px;
+  padding: 0 22px;
+  font-size: 22px;
   background: linear-gradient(180deg, #5BA07E 0%, #3E7258 100%);
   box-shadow: 0 6px 0 var(--mm-ink), 0 10px 24px rgba(79, 138, 110, 0.4);
 }
